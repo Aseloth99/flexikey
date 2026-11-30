@@ -104,13 +104,12 @@ class MainTitleBarTests(unittest.TestCase):
         cls.app_ = QApplication.instance() or QApplication([])
         cls._profile = _TempProfile()
         cls._profile.__enter__()
-        from src.core.hotkey_manager import HotkeyManager
         cls.settings = SettingsManager()
         cls.settings._seed_file = None
         data = cls.settings.load_settings()
         data.update(theme="dark", language="tr", hotkeys=[], expansions=[])
         cls.settings.save_settings(data)
-        cls.window = mw.MainWindow(cls.settings, ThemeManager(cls.app_), HotkeyManager(), NotificationManager(), None)
+        cls.window = mw.MainWindow(cls.settings, ThemeManager(cls.app_), _support.fake_hotkey_manager(), NotificationManager(), None)
         cls.window.show()
         cls.app_.processEvents()
 

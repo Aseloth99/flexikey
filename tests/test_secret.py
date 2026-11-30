@@ -322,7 +322,6 @@ class SecretListTests(_Qt):
     def setUpClass(cls):
         super().setUpClass()
         from test_consistency import _TempProfile
-        from src.core.hotkey_manager import HotkeyManager
         from src.gui.notification_manager import NotificationManager
         from src.utils.theme_manager import ThemeManager
         cls._profile = _TempProfile()
@@ -332,7 +331,7 @@ class SecretListTests(_Qt):
         data = cls.settings.load_settings()
         data.update(theme="dark", language="tr", hotkeys=[], expansions=[])
         cls.settings.save_settings(data)
-        cls.window = mw.MainWindow(cls.settings, ThemeManager(cls.qapp), HotkeyManager(), NotificationManager(), None)
+        cls.window = mw.MainWindow(cls.settings, ThemeManager(cls.qapp), _support.fake_hotkey_manager(), NotificationManager(), None)
         cls.window.show()
         cls.qapp.processEvents()
 

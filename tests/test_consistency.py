@@ -331,13 +331,12 @@ class MainWindowTests(_Base):
         super().setUpClass()
         cls._profile = _TempProfile()
         cls._profile.__enter__()
-        from src.core.hotkey_manager import HotkeyManager
         cls.settings = SettingsManager()
         cls.settings._seed_file = None
         data = cls.settings.load_settings()
         data.update(theme="dark", language="tr", hotkeys=[], expansions=[])
         cls.settings.save_settings(data)
-        cls.window = mw.MainWindow(cls.settings, ThemeManager(cls.qapp), HotkeyManager(), NotificationManager(), None)
+        cls.window = mw.MainWindow(cls.settings, ThemeManager(cls.qapp), _support.fake_hotkey_manager(), NotificationManager(), None)
         cls.window.show()
         cls.qapp.processEvents()
 
@@ -495,13 +494,12 @@ class CardMenuTests(_Base):
         super().setUpClass()
         cls._profile = _TempProfile()
         cls._profile.__enter__()
-        from src.core.hotkey_manager import HotkeyManager
         cls.settings = SettingsManager()
         cls.settings._seed_file = None
         data = cls.settings.load_settings()
         data.update(theme="dark", language="tr", hotkeys=[], expansions=[])
         cls.settings.save_settings(data)
-        cls.window = mw.MainWindow(cls.settings, ThemeManager(cls.qapp), HotkeyManager(), NotificationManager(), None)
+        cls.window = mw.MainWindow(cls.settings, ThemeManager(cls.qapp), _support.fake_hotkey_manager(), NotificationManager(), None)
         cls.window.show()
         cls.qapp.processEvents()
 
@@ -1147,8 +1145,7 @@ class NotificationManagerTests(_Base):
 # ---------------------------------------------------------------------------------------------------------------
 class DestructiveConfirmTests(_Base):
     def test_default_confirmation_uses_the_custom_box_and_defaults_to_no(self):
-        from src.core.hotkey_manager import HotkeyManager
-        manager = HotkeyManager()
+        manager = _support.fake_hotkey_manager()
         seen = []
 
         def hook(box):

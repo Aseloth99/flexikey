@@ -70,7 +70,6 @@ class _Window(unittest.TestCase):
     def setUpClass(cls):
         cls.qapp = QApplication.instance() or QApplication([])
         from test_consistency import _TempProfile
-        from src.core.hotkey_manager import HotkeyManager
         from src.gui.notification_manager import NotificationManager
         from src.utils.theme_manager import ThemeManager
         cls._profile = _TempProfile()
@@ -80,7 +79,7 @@ class _Window(unittest.TestCase):
         data = cls.settings.load_settings()
         data.update(theme="dark", language="tr", hotkeys=[], expansions=[])
         cls.settings.save_settings(data)
-        cls.window = mw.MainWindow(cls.settings, ThemeManager(cls.qapp), HotkeyManager(), NotificationManager(), None)
+        cls.window = mw.MainWindow(cls.settings, ThemeManager(cls.qapp), _support.fake_hotkey_manager(), NotificationManager(), None)
         cls.window.resize(900, 560)
         cls.window.show()
         cls.qapp.processEvents()
@@ -452,7 +451,6 @@ class GeometryTests(unittest.TestCase):
 
 class GeometryPersistTests(_Window):
     def test_size_position_and_maximized_survive_a_restart(self):
-        from src.core.hotkey_manager import HotkeyManager
         from src.gui.notification_manager import NotificationManager
         from src.utils.theme_manager import ThemeManager
         avail = QApplication.primaryScreen().availableGeometry()
@@ -466,7 +464,7 @@ class GeometryPersistTests(_Window):
         data = self.settings.load_settings()
         data[window_geometry.SETTINGS_KEY] = dict(saved, maximized=True)
         self.settings.save_settings(data)
-        again = mw.MainWindow(self.settings, ThemeManager(self.qapp), HotkeyManager(), NotificationManager(), None)
+        again = mw.MainWindow(self.settings, ThemeManager(self.qapp), _support.fake_hotkey_manager(), NotificationManager(), None)
         self.addCleanup(again.deleteLater)
         self.assertEqual((again.normalGeometry().width(), again.normalGeometry().height()), size)
         self.assertTrue(again.windowState() & Qt.WindowState.WindowMaximized)

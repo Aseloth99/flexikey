@@ -66,7 +66,6 @@ class NoEmojiInTheUiTest(unittest.TestCase):
         for key in cls._saved:
             os.environ[key] = cls._tmp.name
         cls.app = QApplication.instance() or QApplication([])
-        from src.core.hotkey_manager import HotkeyManager
         from src.gui import main_window as mw
         from src.gui.notification_manager import NotificationManager
         from src.utils.settings_manager import SettingsManager
@@ -85,7 +84,7 @@ class NoEmojiInTheUiTest(unittest.TestCase):
             {"shortcut": "Ctrl+Alt+4", "action_type": "command", "action_value": "benim_komutum", "enabled": True},
         ])
         cls.settings.save_settings(data)
-        cls.window = mw.MainWindow(cls.settings, ThemeManager(cls.app), HotkeyManager(), NotificationManager(), None)
+        cls.window = mw.MainWindow(cls.settings, ThemeManager(cls.app), _support.fake_hotkey_manager(), NotificationManager(), None)
         cls.window.show()
         cls.app.processEvents()
 

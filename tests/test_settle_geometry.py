@@ -22,7 +22,6 @@ class SettleGeometryTest(unittest.TestCase):
         for key in cls._saved:
             os.environ[key] = cls._tmp.name
         cls.app = QApplication.instance() or QApplication([])
-        from src.core.hotkey_manager import HotkeyManager
         from src.gui import main_window as mw
         from src.gui.notification_manager import NotificationManager
         from src.utils.settings_manager import SettingsManager
@@ -32,7 +31,7 @@ class SettleGeometryTest(unittest.TestCase):
         data = cls.settings.load_settings()
         data.update(theme="dark", language="tr", hotkeys=[], expansions=[])
         cls.settings.save_settings(data)
-        cls.window = mw.MainWindow(cls.settings, ThemeManager(cls.app), HotkeyManager(), NotificationManager(), None)
+        cls.window = mw.MainWindow(cls.settings, ThemeManager(cls.app), _support.fake_hotkey_manager(), NotificationManager(), None)
         cls.window.show()
         cls.app.processEvents()
 
