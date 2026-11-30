@@ -39,6 +39,12 @@ from src.core.win_hotkey import WinHotkeyFilter, WinHotkeyTable, parse_win_hotke
 # Gizlilik: zengin metin genişletme tamponu en çok bu kadar saniye hareketsiz kalabilir
 RICH_BUFFER_IDLE_SECONDS = 5.0
 
+# Kanca bekçisi (Windows): kullanıcı bilgisayardayken kanca bu kadar saniye hiç tuş görmezse sınanır; sınama tuşu
+# art arda PROBE_MISS_LIMIT kez kancaya ulaşmazsa kanca yeniden kurulur. Kaçırınca sonraki sınama birkaç saniye sonra.
+HOOK_QUIET_SECONDS = 120
+PROBE_MISS_LIMIT = 3
+PROBE_RETRY_MS = 3000
+
 # Eski ad (geriye uyumluluk): parola alanı denetimi artık win_input'ta
 focused_control_is_password = win_input.focused_control_is_password
 
@@ -160,7 +166,7 @@ class HotkeyWorker(QObject):
             return
 
         # Hook yakin zamanda gercek bir tus gorduyse zaten calisiyor
-        if time.time() - self._last_event_time < 300:
+        if time.time() - self._last_event_time < HOOK_QUIET_SECONDS:
             self._probe_misses = 0
             return
 
@@ -180,22 +186,24 @@ class HotkeyWorker(QObject):
         """
         Test sonucunu degerlendir. Hook olayi gormediyse Windows hook'u
         dusurmus demektir; OS seviyesinde yeniden kurulur.
+        True: sinama tusu kacti ama henuz yeniden kurulmadi; birkac saniye sonra yeniden sinanmali.
         """
         if not self.running or not self._probe_time:
-            return
+            return False
 
         if self._last_event_time >= self._probe_time:
             self._probe_misses = 0
-            return
+            return False
 
         # VK_NONAME bazi sistemlerde hook'a ulasmiyor; tek kacirma yetmez
         self._probe_misses += 1
-        if self._probe_misses < 3:
-            return
+        if self._probe_misses < PROBE_MISS_LIMIT:
+            return True
 
         self._probe_misses = 0
         log_info("Klavye hook'u yanit vermiyor - yeniden kuruluyor")
         self._hard_reinstall_hook()
+        return False
 
     def _hard_reinstall_hook(self):
         """
@@ -809,7 +817,15 @@ class HotkeyManager(QObject):
         if not self.worker.uses_keyboard_hook():
             return
         self.worker.probe_hook_health()
-        QTimer.singleShot(800, self.worker.verify_hook_health)
+        QTimer.singleShot(800, self._verify_watchdog)
+
+    def _verify_watchdog(self):
+        """Sınama tuşu kaçtıysa kanca ölmüş olabilir: bir dakika beklemeden birkaç saniye sonra yeniden sına
+        (kanca gerçekten öldüyse kısaltmalar dakikalarca değil saniyeler içinde geri gelir)."""
+        if self.worker.verify_hook_health():
+            if self._watchdog_timer.isActive():
+                self._watchdog_timer.start()      # düzenli denetim bu zincirle çakışmasın
+            QTimer.singleShot(PROBE_RETRY_MS, self._run_watchdog)
 
     def start(self):
         """Kısayol dinleyicisini başlat (zaten yüklenmiş kısayolları tekrar ekleme)"""

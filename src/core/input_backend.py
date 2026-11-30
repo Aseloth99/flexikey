@@ -22,7 +22,7 @@ from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tup
 
 from src.utils import keynames
 from src.utils import platform_utils
-from src.utils.helpers import log_error, log_warning
+from src.utils.helpers import log_error, log_info, log_warning
 
 # ------------------------------------------------------------------ durum / ortam denetimi
 STATUS_OK = "ok"
@@ -313,8 +313,10 @@ class WindowsKeyboardBackend(InputBackend):
         self.kb = keyboard_module
         self._pynput = pynput_module
         self._pynput_tried = pynput_module is not None
+        self._hook_reset = None
         if real_library:
             self.install_layout_names()
+            self.install_hook_reset()
 
     def install_layout_names(self) -> bool:
         """Kısaltmalardaki tuş adları öndeki pencerenin klavye düzenine göre üretilsin (win_layout_names).
@@ -337,6 +339,34 @@ class WindowsKeyboardBackend(InputBackend):
         except Exception as exc:
             _warn_private_api_once('_os_keyboard(klavye duzeni adlari)', repr(exc))
         return False
+
+    def install_hook_reset(self) -> bool:
+        """Kanca yeniden kurulurken eskisi kaldırılsın (win_hook_reset).
+
+        Yoksa bekçinin yeniden kurduğu kanca eskisinin yanına eklenir, her tuş iki kez görülür ve kısaltmalar
+        program yeniden açılana dek tetiklenmez. Kurulamazsa eski davranış sürer, bir kez loglanır."""
+        from src.core import win_hook_reset
+
+        def on_error(exc):
+            log_error("Klavye olayı işlenemedi", exc)
+        try:
+            self._hook_reset = win_hook_reset.install(self.kb, on_error=on_error)
+            if self._hook_reset is not None:
+                return True
+            _warn_private_api_once('_listener(kanca yenileme)', 'eksik: ' + ', '.join(win_hook_reset.missing_names(self.kb)))
+        except Exception as exc:
+            _warn_private_api_once('_listener(kanca yenileme)', repr(exc))
+        return False
+
+    def _retire_old_hook(self) -> None:
+        """Yeni kanca kurulmadan önce eskisini, dinleyici ve işleyici thread'leriyle birlikte kaldır."""
+        if self._hook_reset is None:
+            return
+        try:
+            removed, total = self._hook_reset.retire()
+            log_info(f"Eski klavye kancası kaldırıldı: {removed}/{total}")
+        except Exception as exc:
+            log_error("Eski klavye kancası kaldırılamadı", exc)
 
     # küresel kısayollar
     def add_hotkey(self, normalized, callback, suppress=False, timeout=0.1):
@@ -420,6 +450,7 @@ class WindowsKeyboardBackend(InputBackend):
                 return False
             thread = listener.listening_thread
             if thread is not None and not thread.is_alive():
+                self._retire_old_hook()          # eski işleyici thread aynı kuyruğu yeni olanla paylaşmasın
                 listener.listening = False
                 return True
         except Exception as exc:
@@ -427,9 +458,11 @@ class WindowsKeyboardBackend(InputBackend):
         return False
 
     def prepare_hard_reinstall(self):
-        """keyboard kutuphanesi hook'u yalnizca listening=False iken kurdugu icin bayragi dusurur."""
+        """keyboard kutuphanesi hook'u yalnizca listening=False iken kurdugu icin bayragi dusurur.
+        Eski kanca once kaldirilir: kutuphane kaldirmaz, ikisi birden calisirsa her tus iki kez gorulur."""
         listener = getattr(self.kb, '_listener', None)
         if listener is not None:
+            self._retire_old_hook()
             listener.listening = False
         else:
             _warn_private_api_once('_listener')
