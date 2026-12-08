@@ -34,6 +34,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     'accent': 'cyan',
     'start_minimized': True,
     'show_notifications': True,
+    # Uzak masaüstü penceresi (RDP, AnyDesk...) öndeyken de genişlet. Kapalı: karşı bilgisayardaki FlexiKey genişletir
+    'expand_in_remote_windows': False,
     'hotkeys': [],
     'expansions': [],
     'update_url': '',
@@ -297,6 +299,7 @@ def prepare_import(imported: Any, options: Dict[str, bool]) -> Dict[str, Any]:
     if options.get('behavior'):
         accept('start_minimized', is_bool)
         accept('show_notifications', is_bool)
+        accept('expand_in_remote_windows', is_bool)
     if options.get('update'):
         # Güncelleme adresi yalnızca https olabilir (güncelleme akışı bu adresten indirir)
         accept('update_url', lambda v: isinstance(v, str) and (v == '' or v.lower().startswith('https://')))

@@ -184,7 +184,8 @@ class InputBackend:
         return None
 
     # metin kısaltmaları (yalnızca native_abbreviations=True) -----------------------------
-    def add_abbreviation(self, trigger: str, replacement: str) -> None:
+    def add_abbreviation(self, trigger: str, replacement: str, allow: Optional[Callable[[], bool]] = None) -> None:
+        """allow: tetiklenince önce sorulur; False dönerse genişletme atlanır (yazılan metin olduğu gibi kalır)."""
         raise NotImplementedError
 
     def remove_abbreviation(self, trigger: str) -> None:
@@ -248,7 +249,7 @@ class UnavailableBackend(InputBackend):
     def unhook_all(self):
         return None
 
-    def add_abbreviation(self, trigger, replacement):
+    def add_abbreviation(self, trigger, replacement, allow=None):
         return None
 
     def remove_abbreviation(self, trigger):
@@ -398,8 +399,23 @@ class WindowsKeyboardBackend(InputBackend):
         return self.kb.hook(callback, suppress=False)
 
     # kısaltmalar
-    def add_abbreviation(self, trigger, replacement):
-        return self.kb.add_abbreviation(trigger, replacement)
+    def add_abbreviation(self, trigger, replacement, allow=None):
+        if allow is None or not hasattr(self.kb, 'add_word_listener'):
+            return self.kb.add_abbreviation(trigger, replacement)
+        # keyboard.add_abbreviation ile aynı davranış (tetikleyici + boşluk silinir, yerine metin yazılır);
+        # fark: allow() False derse hiçbir şey yazılmaz (ör. öndeki pencere uzak masaüstü). Denetim hatası yazmayı
+        # engellemez.
+        text = '\b' * (len(trigger) + 1) + replacement
+
+        def callback():
+            try:
+                if not allow():
+                    return
+            except Exception:
+                pass
+            self.kb.write(text)
+
+        return self.kb.add_word_listener(trigger, callback, match_suffix=False, timeout=2)
 
     def remove_abbreviation(self, trigger):
         self.kb.remove_abbreviation(trigger)

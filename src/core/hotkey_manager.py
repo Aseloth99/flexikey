@@ -90,6 +90,10 @@ class HotkeyWorker(QObject):
         self._probe_time = 0.0       # Son saglik testinin zamani
         self._probe_hook_handle = None
         self._probe_misses = 0
+        # Öndeki pencere uzak masaüstü istemcisiyken kısaltmalar genişletilmez (ayar: expand_in_remote_windows)
+        self.expand_in_remote_windows = False
+        self.foreground_remote_client = win_input.foreground_remote_client   # testlerde değiştirilebilir
+        self._remote_skip_logged = set()
 
     def _make_hotkey_callback(self, action_type: str, action_value: str, shortcut: str, is_rich: bool):
         """Hotkey callback oluştur — ayni kisayol 400ms icinde tekrar tetiklenmez"""
@@ -338,8 +342,24 @@ class HotkeyWorker(QObject):
         return doc.toPlainText()
 
     def _add_native_abbreviation(self, trigger: str, replacement: str):
-        """Arka ucun kendi düz metin kısaltması."""
-        self.backend.add_abbreviation(trigger, replacement)
+        """Arka ucun kendi düz metin kısaltması; öndeki pencere uzak masaüstüyse atlanır."""
+        self.backend.add_abbreviation(trigger, replacement, allow=self._expansion_allowed)
+
+    def _expansion_allowed(self) -> bool:
+        """Öndeki pencere bir uzak masaüstü istemcisiyse (ayar kapalıyken) False.
+
+        O pencerede yazılan metin karşı bilgisayara gider; orada da FlexiKey çalışıyorsa iki taraf birden geri silip
+        yazar ve harfler birbirine karışır. Atlanan kısaltma yazıldığı gibi kalır, karşıdaki FlexiKey genişletir.
+        Günlüğe program başına bir kez, içeriksiz yazılır."""
+        if self.expand_in_remote_windows:
+            return True
+        client = self.foreground_remote_client()
+        if not client:
+            return True
+        if client not in self._remote_skip_logged:
+            self._remote_skip_logged.add(client)
+            log_info(f"Uzak masaüstü penceresi ({client}) öndeyken kısaltmalar genişletilmiyor")
+        return False
 
     def _get_clipboard(self):
         if self.clipboard is None:
@@ -590,7 +610,7 @@ class HotkeyWorker(QObject):
                     return
 
                 found = self._find_buffered_expansion(current_word)
-                if found:
+                if found and self._expansion_allowed():
                     trigger, replacement, is_rich = found
                     # Thread'de çalıştır (UI'ı bloklamamak için)
                     threading.Thread(
@@ -758,6 +778,10 @@ class HotkeyManager(QObject):
 
     def set_language(self, lang: str) -> None:
         self.lang = lang
+
+    def set_expand_in_remote_windows(self, enabled: bool) -> None:
+        """Açıkken uzak masaüstü pencerelerinde de genişletilir (karşı bilgisayarda FlexiKey yoksa)."""
+        self.worker.expand_in_remote_windows = bool(enabled)
 
     # ---------------------------------------------------------------- ortam / arka uç durumu
     def recheck_environment(self) -> bool:

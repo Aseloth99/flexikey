@@ -785,6 +785,13 @@ class SettingsDialog(ChromeDialog):
         self.show_notif_check.setToolTip(t("show_notifications_tip", self.lang))
         behavior_layout.addWidget(self.show_notif_check)
 
+        # Uzak masaüstü penceresi tespiti yalnızca Windows'ta var: başka platformda kutu gösterilmez
+        self.remote_expand_check = None
+        if sys.platform == 'win32':
+            self.remote_expand_check = QCheckBox(t("expand_in_remote_windows", self.lang))
+            self.remote_expand_check.setToolTip(t("expand_in_remote_windows_tip", self.lang))
+            behavior_layout.addWidget(self.remote_expand_check)
+
         # ── Yedekleme sayfası ──
         backup_layout = new_page()
         add_section(backup_layout, t('backup_restore', self.lang))
@@ -1009,6 +1016,9 @@ class SettingsDialog(ChromeDialog):
         self.start_min_check.setChecked(settings.get('start_minimized', DEFAULT_SETTINGS['start_minimized']))
         self.start_at_login_check.setChecked(self._is_startup_enabled())
         self.show_notif_check.setChecked(settings.get('show_notifications', DEFAULT_SETTINGS['show_notifications']))
+        if self.remote_expand_check is not None:
+            self.remote_expand_check.setChecked(
+                settings.get('expand_in_remote_windows', DEFAULT_SETTINGS['expand_in_remote_windows']) is True)
         self.auto_update_check.setChecked(settings.get('auto_update_check', DEFAULT_SETTINGS['auto_update_check']))
         self.auto_update_install.setChecked(settings.get('auto_update_install', DEFAULT_SETTINGS['auto_update_install']))
         self.auto_update_install.setEnabled(self.auto_update_check.isChecked())
@@ -1092,7 +1102,7 @@ class SettingsDialog(ChromeDialog):
     def save_and_close(self):
         lang_choice = self.lang_combo.currentData() or AUTO_LANGUAGE
         saved_theme = self.THEME_BY_INDEX[max(0, min(self.theme_combo.currentIndex(), 2))]
-        self.settings_manager.update(
+        values = dict(
             language=lang_choice,
             theme=saved_theme,
             accent=self.selected_accent,
@@ -1101,6 +1111,9 @@ class SettingsDialog(ChromeDialog):
             auto_update_check=self.auto_update_check.isChecked(),
             auto_update_install=self.auto_update_install.isChecked(),
         )
+        if self.remote_expand_check is not None:
+            values['expand_in_remote_windows'] = self.remote_expand_check.isChecked()
+        self.settings_manager.update(**values)
 
         # Temayı kalıcı olarak uygula
         target = self._get_current_theme_target()
@@ -3110,6 +3123,7 @@ class MainWindow(QMainWindow):
         """Ayarlar dialog'unu göster"""
         dialog = SettingsDialog(self, self.settings_manager, self.theme_manager, self.notification_manager, self.update_checker)
         if dialog.exec():
+            self._apply_remote_expand_setting()
             new_lang = get_active_language(self.settings_manager.load_settings())
             if new_lang != self.lang:
                 self.lang = new_lang
@@ -3195,6 +3209,7 @@ class MainWindow(QMainWindow):
         # Bildirim ayarını yükle ve uygula
         show_notif = settings.get('show_notifications', DEFAULT_SETTINGS['show_notifications'])
         self.notification_manager.set_enabled(show_notif)
+        self._apply_remote_expand_setting(settings)
         
         # Tema yükle (sistem teması desteği - Registry'den)
         theme = settings.get('theme', 'system')
@@ -3210,6 +3225,15 @@ class MainWindow(QMainWindow):
         self.load_hotkeys()
         self.load_expansions()
     
+    def _apply_remote_expand_setting(self, settings=None):
+        """Uzak masaüstü pencerelerinde genişletme ayarını kısayol yöneticisine iletir."""
+        if settings is None:
+            settings = self.settings_manager.load_settings()
+        enabled = settings.get('expand_in_remote_windows', DEFAULT_SETTINGS['expand_in_remote_windows'])
+        setter = getattr(self.hotkey_manager, 'set_expand_in_remote_windows', None)
+        if callable(setter):
+            setter(enabled is True)
+
     def get_action_type_turkish(self, action_type: str) -> str:
         """Action type'ı dile göre çevir"""
         lang = getattr(self, 'lang', 'tr')
@@ -4118,6 +4142,8 @@ class MainWindow(QMainWindow):
             if options['behavior']:
                 filtered_settings['start_minimized'] = settings.get('start_minimized', DEFAULT_SETTINGS['start_minimized'])
                 filtered_settings['show_notifications'] = settings.get('show_notifications', DEFAULT_SETTINGS['show_notifications'])
+                filtered_settings['expand_in_remote_windows'] = settings.get(
+                    'expand_in_remote_windows', DEFAULT_SETTINGS['expand_in_remote_windows'])
             if options['update']:
                 filtered_settings['update_url'] = settings.get('update_url', '')
                 filtered_settings['auto_update_check'] = settings.get('auto_update_check', True)

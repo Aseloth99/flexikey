@@ -138,6 +138,98 @@ def focused_control_is_password(user32=None) -> bool:
         return False
 
 
+# Uzak masaüstü / uzaktan erişim istemcileri (küçük harfli .exe adı). Bu pencerelerde yazılan metin karşı bilgisayara
+# gider; orada da FlexiKey çalışıyorsa iki taraf birden genişletir ve harfler birbirine karışır.
+REMOTE_DESKTOP_CLIENTS = frozenset({
+    'mstsc.exe',                                    # Uzak Masaüstü Bağlantısı
+    'msrdc.exe', 'msrdcw.exe', 'windows365.exe',    # Uzak Masaüstü istemcisi / Windows App
+    'vmconnect.exe',                                # Hyper-V sanal makine bağlantısı
+    'rustdesk.exe', 'anydesk.exe', 'teamviewer.exe',
+    'vncviewer.exe', 'tvnviewer.exe', 'moonlight.exe', 'parsecd.exe',
+})
+
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+
+class _ProcessApi:
+    """Öndeki pencerenin programını bulmak için kendi user32/kernel32 örneklerimiz (argtypes başka modüllerle çakışmaz)."""
+
+    def __init__(self):
+        from ctypes import wintypes
+        self._wintypes = wintypes
+        user32 = ctypes.WinDLL('user32', use_last_error=True)
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        self.get_foreground = user32.GetForegroundWindow
+        self.get_foreground.argtypes = []
+        self.get_foreground.restype = wintypes.HWND
+        self.get_pid = user32.GetWindowThreadProcessId
+        self.get_pid.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        self.get_pid.restype = wintypes.DWORD
+        self.open_process = kernel32.OpenProcess
+        self.open_process.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        self.open_process.restype = wintypes.HANDLE
+        self.query_name = kernel32.QueryFullProcessImageNameW
+        self.query_name.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+        self.query_name.restype = wintypes.BOOL
+        self.close_handle = kernel32.CloseHandle
+        self.close_handle.argtypes = [wintypes.HANDLE]
+        self.close_handle.restype = wintypes.BOOL
+
+    def foreground_path(self) -> str:
+        """Öndeki pencerenin programının tam yolu; bulunamazsa ''."""
+        hwnd = self.get_foreground()
+        if not hwnd:
+            return ''
+        pid = self._wintypes.DWORD(0)
+        self.get_pid(hwnd, ctypes.byref(pid))
+        if not pid.value:
+            return ''
+        handle = self.open_process(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+        if not handle:
+            return ''
+        try:
+            size = self._wintypes.DWORD(1024)
+            buffer = ctypes.create_unicode_buffer(size.value)
+            if not self.query_name(handle, 0, buffer, ctypes.byref(size)):
+                return ''
+            return buffer.value
+        finally:
+            self.close_handle(handle)
+
+
+_process_api = None
+
+
+def remote_desktop_client(path: str) -> str:
+    """Program yolu bir uzak masaüstü istemcisine aitse küçük harfli .exe adı, değilse ''.
+
+    WSLg'nin Linux uygulama pencereleri de msrdc.exe ile çizilir ama yereldir: WSL klasöründeki msrdc sayılmaz."""
+    if not path:
+        return ''
+    normalized = path.replace('/', '\\').lower()
+    name = normalized.rsplit('\\', 1)[-1]
+    if name not in REMOTE_DESKTOP_CLIENTS:
+        return ''
+    if name == 'msrdc.exe' and ('\\wsl\\' in normalized or 'windowssubsystemforlinux' in normalized):
+        return ''
+    return name
+
+
+def foreground_remote_client(api=None) -> str:
+    """Öndeki pencere bir uzak masaüstü istemcisiyse onun .exe adı, değilse (ya da bulunamazsa) ''. Yalnızca Windows."""
+    global _process_api
+    try:
+        if api is None:
+            if not _is_windows():
+                return ''
+            if _process_api is None:
+                _process_api = _ProcessApi()
+            api = _process_api
+        return remote_desktop_client(api.foreground_path())
+    except Exception:
+        return ''
+
+
 def system_idle_seconds(user32=None, kernel32=None) -> float:
     """Kullanicinin bilgisayara en son dokunmasindan bu yana gecen sure.
 
