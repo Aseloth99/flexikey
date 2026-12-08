@@ -27,6 +27,7 @@ from src.utils.theme_manager import (
     apply_html_editor_style
 )
 from src.gui.list_widgets import CardListWidget, HotkeyCard, ExpansionCard
+from src.gui.chrome_dialog import ChromeDialog
 from src.gui.message_box import MessageBox
 from src.gui.hover_fix import settle_hover, settle_hover_after_menu
 from src.gui.toast import toast_for
@@ -34,7 +35,7 @@ from src.gui import window_geometry
 
 from src.gui.toolbar_icons import menu_icon, strip_symbols, toolbar_icon
 from src.gui.command_icons import ACTION_GLYPHS, GROUP_GLYPHS, GlyphLabel, command_glyph, glyph_icon
-from src.gui.window_glyphs import MAXIMIZE, RESTORE, UPDATE, TitleGlyphButton, readable_accent
+from src.gui.window_glyphs import CLOSE, MAXIMIZE, MINIMIZE, RESTORE, UPDATE, TitleGlyphButton, readable_accent
 from src.utils.helpers import format_shortcut_for_display
 from src.utils.settings_manager import (
     DEFAULT_SETTINGS, exportable_records, is_locked_secret, is_secret_record, register_saved_items, secret_count,
@@ -433,11 +434,18 @@ def wrap_field_with_hint(control: QWidget, hint_text: str) -> QWidget:
     return wrap
 
 
-class FramelessResizableDialog(QDialog):
-    """Kenarlardan boyutlandırılabilen frameless diyalog tabanı."""
+class FramelessResizableDialog(ChromeDialog):
+    """Kenarlardan boyutlandırılabilen düzenleme penceresi (Kısayol / Genişletme): ortak `ChromeDialog` çerçevesi
+    (özel başlık çubuğu, gölge payından sistem yeniden boyutlandırması) + Ctrl+Enter ile kaydetme."""
 
-    _RESIZE_CORNER = 20
-    _RESIZE_EDGE = 8
+    def __init__(self, parent=None):
+        super().__init__(parent, resizable=True)
+
+    def _cd_bar_widget(self):
+        bar = super()._cd_bar_widget()
+        if self._cd_max is not None:
+            self._cd_max.hide()   # bu pencereler boyutlandırılır ama büyütülmez (eskisi gibi yalnızca ✕)
+        return bar
 
     def _setup_save_keys(self, save_btn: QPushButton, btn_layout: QHBoxLayout):
         """Ctrl+Enter kaydeder. Düz Enter kaydetmez: metin kutusunda alt satıra, tek satırlık alanda sonrakine geçer."""
@@ -469,201 +477,10 @@ class FramelessResizableDialog(QDialog):
             return
         super().keyPressEvent(event)
 
-    def _init_frameless_resize(self):
-        self._resize_edge = None
-        self._resize_start = None
-        self._resize_geom = None
-        self._override_shape = None
-        self.setMouseTracking(True)
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
-        app = QApplication.instance()
-        if app is not None:
-            app.installEventFilter(self)
-        QTimer.singleShot(0, self._enable_own_mouse_tracking)   # bağlı metot: pencere silinirse çağrı iptal olur (lambda olmaz)
 
-    def _enable_own_mouse_tracking(self):
-        self._enable_mouse_tracking(self)
+class ImportExportDialog(ChromeDialog):
+    """İçe/Dışa Aktarma seçim penceresi (ortak `ChromeDialog` çerçevesi)."""
 
-    def _hit_resize_edges(self, pos):
-        r = self.rect()
-        x, y = pos.x(), pos.y()
-        w, h = r.width(), r.height()
-        if w <= 0 or h <= 0:
-            return 0
-        corner = self._RESIZE_CORNER
-        edge = self._RESIZE_EDGE
-        if x <= corner and y <= corner:
-            return 1 | 4
-        if x >= w - corner and y <= corner:
-            return 2 | 4
-        if x <= corner and y >= h - corner:
-            return 1 | 8
-        if x >= w - corner and y >= h - corner:
-            return 2 | 8
-        flags = 0
-        if x <= edge:
-            flags |= 1
-        if x >= w - edge:
-            flags |= 2
-        if y <= edge:
-            flags |= 4
-        if y >= h - edge:
-            flags |= 8
-        return flags
-
-    def _cursor_for_edge(self, edge):
-        if edge in (1 | 4, 2 | 8):
-            return Qt.CursorShape.SizeFDiagCursor
-        if edge in (2 | 4, 1 | 8):
-            return Qt.CursorShape.SizeBDiagCursor
-        if edge in (1, 2):
-            return Qt.CursorShape.SizeHorCursor
-        if edge in (4, 8):
-            return Qt.CursorShape.SizeVerCursor
-        return Qt.CursorShape.ArrowCursor
-
-    def _enable_mouse_tracking(self, widget):
-        if widget is None or isinstance(widget, QMenu):
-            return
-        widget.setMouseTracking(True)
-        widget.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
-        for child in widget.findChildren(QWidget):
-            if isinstance(child, QMenu):
-                continue
-            child.setMouseTracking(True)
-            child.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
-
-    def _clear_resize_cursor(self):
-        if getattr(self, "_override_shape", None) is not None:
-            QApplication.restoreOverrideCursor()
-            self._override_shape = None
-        self.unsetCursor()
-
-    def _apply_edge_cursor(self, local):
-        edge = self._hit_resize_edges(local)
-        shape = self._cursor_for_edge(edge)
-        if not edge:
-            self._clear_resize_cursor()
-            return edge
-        if self._override_shape != shape:
-            if self._override_shape is None:
-                QApplication.setOverrideCursor(QCursor(shape))
-            else:
-                QApplication.changeOverrideCursor(QCursor(shape))
-            self._override_shape = shape
-        self.setCursor(shape)
-        return edge
-
-    def _event_global_pos(self, event):
-        if hasattr(event, "globalPosition"):
-            return event.globalPosition().toPoint()
-        if hasattr(event, "globalPos"):
-            return event.globalPos()
-        return QCursor.pos()
-
-    def _apply_resize_delta(self, delta):
-        geom = self._resize_geom
-        if geom is None or not self._resize_edge:
-            return
-        x, y, w, h = geom.x(), geom.y(), geom.width(), geom.height()
-        min_w, min_h = self.minimumWidth(), self.minimumHeight()
-        if self._resize_edge & 1:
-            x = min(geom.x() + delta.x(), geom.right() - min_w + 1)
-            w = geom.right() - x + 1
-        if self._resize_edge & 2:
-            w = max(min_w, geom.width() + delta.x())
-        if self._resize_edge & 4:
-            y = min(geom.y() + delta.y(), geom.bottom() - min_h + 1)
-            h = geom.bottom() - y + 1
-        if self._resize_edge & 8:
-            h = max(min_h, geom.height() + delta.y())
-        self.setGeometry(x, y, w, h)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if hasattr(self, "chrome"):
-            apply_rounded_mask(self.chrome, 12)
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            edge = self._hit_resize_edges(event.position().toPoint())
-            if edge:
-                self._resize_edge = edge
-                self._resize_start = event.globalPosition().toPoint()
-                self._resize_geom = self.geometry()
-                event.accept()
-                return
-        super().mousePressEvent(event)
-
-    def mouseMoveEvent(self, event):
-        pos = event.position().toPoint()
-        if self._resize_edge and self._resize_start is not None:
-            self._apply_resize_delta(event.globalPosition().toPoint() - self._resize_start)
-            event.accept()
-            return
-        self._apply_edge_cursor(pos)
-        super().mouseMoveEvent(event)
-
-    def mouseReleaseEvent(self, event):
-        self._resize_edge = None
-        self._resize_start = None
-        self._resize_geom = None
-        self._apply_edge_cursor(self.mapFromGlobal(self._event_global_pos(event)))
-        super().mouseReleaseEvent(event)
-
-    def hideEvent(self, event):
-        self._clear_resize_cursor()
-        super().hideEvent(event)
-
-    def closeEvent(self, event):
-        app = QApplication.instance()
-        if app is not None:
-            app.removeEventFilter(self)
-        self._clear_resize_cursor()
-        super().closeEvent(event)
-
-    def eventFilter(self, watched, event):
-        et = event.type()
-        if et not in (
-            QEvent.Type.MouseMove,
-            QEvent.Type.HoverMove,
-            QEvent.Type.MouseButtonPress,
-            QEvent.Type.MouseButtonRelease,
-            QEvent.Type.Leave,
-        ):
-            return super().eventFilter(watched, event)
-        if not isinstance(watched, QWidget) or watched.window() is not self:
-            return super().eventFilter(watched, event)
-        if et == QEvent.Type.Leave:
-            if watched is self and not self._resize_edge:
-                self._clear_resize_cursor()
-            return super().eventFilter(watched, event)
-        gp = self._event_global_pos(event)
-        local = self.mapFromGlobal(gp)
-        if et == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
-            edge = self._hit_resize_edges(local)
-            if edge:
-                self._resize_edge = edge
-                self._resize_start = gp
-                self._resize_geom = self.geometry()
-                self._apply_edge_cursor(local)
-                return True
-        elif et in (QEvent.Type.MouseMove, QEvent.Type.HoverMove):
-            if self._resize_edge and self._resize_start is not None:
-                self._apply_resize_delta(gp - self._resize_start)
-                return True
-            self._apply_edge_cursor(local)
-        elif et == QEvent.Type.MouseButtonRelease:
-            self._resize_edge = None
-            self._resize_start = None
-            self._resize_geom = None
-            self._apply_edge_cursor(local)
-        return super().eventFilter(watched, event)
-
-
-class ImportExportDialog(QDialog):
-    """İçe/Dışa Aktarma Seçim Dialog'u - Modern ve Yuvarlatılmış"""
-    
     def __init__(self, parent, is_export=True):
         super().__init__(parent)
         self.is_export = is_export
@@ -676,150 +493,81 @@ class ImportExportDialog(QDialog):
             t("ie_export_title", self.lang) if is_export else t("ie_import_title", self.lang)
         )
         self.setModal(True)
-        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMinimumWidth(500)
         self.setMinimumHeight(440)
-        self._drag_pos = None
-        
-        self.setup_ui()
-        self.animate_entry()
-    
-    def showEvent(self, event):
-        super().showEvent(event)
-        apply_window_rounding(self)
-    
-    def animate_entry(self):
-        fade_in_window(self, 0.1, 15)
-    
-    def _title_mouse_press(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
-            event.accept()
-    
-    def _title_mouse_move(self, event):
-        if self._drag_pos is not None and event.buttons() == Qt.MouseButton.LeftButton:
-            self.move(event.globalPosition().toPoint() - self._drag_pos)
-            event.accept()
-    
-    def _title_mouse_release(self, event):
-        self._drag_pos = None
-        event.accept()
-    
-    def setup_ui(self):
-        outer_layout = QVBoxLayout(self)
-        outer_layout.setContentsMargins(6, 6, 6, 6)
-        outer_layout.setSpacing(0)
-        
-        self.chrome = QFrame()
-        self.chrome.setObjectName("dialog_chrome")
-        chrome_layout = QVBoxLayout(self.chrome)
-        chrome_layout.setContentsMargins(0, 0, 0, 0)
-        chrome_layout.setSpacing(0)
-        
-        # Title bar
-        title_bar = QFrame()
-        title_bar.setObjectName("title_bar")
-        title_bar.setFixedHeight(38)
-        title_layout = QHBoxLayout(title_bar)
-        title_layout.setContentsMargins(16, 0, 8, 0)
-        title_layout.setSpacing(10)
 
-        self._title_icon = IconLabel("upload" if self.is_export else "download", 16)
-        title_layout.addWidget(self._title_icon)
-        
-        title_label = QLabel(
-            t("ie_export_title", self.lang) if self.is_export else t("ie_import_title", self.lang)
-        )
-        title_label.setObjectName("title_label")
-        title_layout.addWidget(title_label)
-        title_layout.addStretch()
-        
-        close_btn = QPushButton("×")
-        close_btn.setObjectName("window_close_btn")
-        close_btn.setToolTip(t("close", self.lang))
-        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        close_btn.clicked.connect(self.reject)
-        title_layout.addWidget(close_btn)
-        
-        title_bar.mousePressEvent = self._title_mouse_press
-        title_bar.mouseMoveEvent = self._title_mouse_move
-        title_bar.mouseReleaseEvent = self._title_mouse_release
-        chrome_layout.addWidget(title_bar)
-        
-        # İçerik Alanı
-        body = QWidget()
-        layout = QVBoxLayout(body)
+        self.setup_ui()
+
+    def setup_ui(self):
+        layout = QVBoxLayout(self.body_host)
         layout.setSpacing(12)
         layout.setContentsMargins(20, 16, 20, 16)
-        
+
         header_text = t("ie_export_header", self.lang) if self.is_export else t("ie_import_header", self.lang)
         header = QLabel(header_text)
         header.setObjectName("section_header")
         layout.addWidget(header)
-        
+
         card = QFrame()
         card.setObjectName("card_frame")
         card_layout = QVBoxLayout(card)
         card_layout.setContentsMargins(14, 12, 14, 12)
         card_layout.setSpacing(10)
-        
+
         self.select_all_check = QCheckBox(t("ie_select_all", self.lang))
         self.select_all_check.setChecked(True)
         self.select_all_check.setStyleSheet("font-weight: 700;")
         self.select_all_check.toggled.connect(self.on_select_all_toggled)
         card_layout.addWidget(self.select_all_check)
-        
+
         sep = QFrame()
         sep.setFrameShape(QFrame.Shape.HLine)
         card_layout.addWidget(sep)
-        
+
         self.hotkeys_check = QCheckBox(t("ie_cat_hotkeys", self.lang))
         self.hotkeys_check.setChecked(True)
         card_layout.addWidget(self.hotkeys_check)
-        
+
         self.expansions_check = QCheckBox(t("ie_cat_expansions", self.lang))
         self.expansions_check.setChecked(True)
         card_layout.addWidget(self.expansions_check)
-        
+
         self.theme_check = QCheckBox(t("ie_cat_theme", self.lang))
         self.theme_check.setChecked(True)
         card_layout.addWidget(self.theme_check)
-        
+
         self.behavior_check = QCheckBox(t("ie_cat_behavior", self.lang))
         self.behavior_check.setChecked(True)
         card_layout.addWidget(self.behavior_check)
-        
+
         self.update_check = QCheckBox(t("ie_cat_update", self.lang))
         self.update_check.setChecked(True)
         card_layout.addWidget(self.update_check)
-        
+
         layout.addWidget(card)
         layout.addStretch()
-        
-        # Butonlar
+
+        # Düğmeler: İptal solda, ana düğme en sağda
         btn_layout = QHBoxLayout()
         btn_layout.setSpacing(10)
         btn_layout.addStretch()
-        
+
         cancel_btn = QPushButton(t("cancel", self.lang))
         cancel_btn.setProperty("class", "secondary")
         cancel_btn.setMinimumSize(90, 36)
         cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         cancel_btn.clicked.connect(self.reject)
         btn_layout.addWidget(cancel_btn)
-        
+
         ok_btn = QPushButton(t("continue", self.lang))
         ok_btn.setProperty("class", "primary")
         ok_btn.setMinimumSize(110, 36)
         ok_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         ok_btn.clicked.connect(self.accept)
         btn_layout.addWidget(ok_btn)
-        
+
         layout.addLayout(btn_layout)
-        chrome_layout.addWidget(body, 1)
-        outer_layout.addWidget(self.chrome)
-    
+
     def on_select_all_toggled(self, checked):
         """Tümünü seç/seçimi kaldır"""
         self.hotkeys_check.setChecked(checked)
@@ -839,9 +587,12 @@ class ImportExportDialog(QDialog):
         }
 
 
-class SettingsDialog(QDialog):
-    """Modern ve Yuvarlatılmış (Rounded) Ayarlar Penceresi"""
-    
+class SettingsDialog(ChromeDialog):
+    """Ayarlar penceresi (ortak `ChromeDialog` çerçevesi): solda sekmeler, sağda her sayfada TEK kart; kart içi bölüm
+    başlıkları nötr 12 pt (`section_header`)."""
+
+    ACCENT_DOT = 28   # vurgu rengi noktası (dört uygulamada 28 px)
+
     def __init__(self, parent, settings_manager, theme_manager, notification_manager, update_checker=None):
         super().__init__(parent)
         self.settings_manager = settings_manager
@@ -855,26 +606,17 @@ class SettingsDialog(QDialog):
         self._initial_theme = self._saved_settings.get('theme', 'system')
         self._initial_accent = self._saved_settings.get('accent', DEFAULT_ACCENT)
         self.selected_accent = self._initial_accent
-        
+
         self.setWindowTitle(t("settings_title", self.lang))
         self.setModal(True)
-        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMinimumWidth(740)  # 560 + solda sekme çubuğu
-        self.setMinimumHeight(0)
-        
-        self._drag_pos = None
+
         self._accent_buttons = {}
-        
+
         self.setup_ui()
         self.load_settings()
-        self.animate_entry()
         self.finished.connect(self._cleanup_update_connection)
-    
-    def showEvent(self, event):
-        super().showEvent(event)
-        apply_window_rounding(self)
-    
+
     def _fit_sidebar(self):
         """Seçili sekme kalın yazılır; en uzun ad kalınken de sığsın (Lumina ile aynı hesap)."""
         font = QFont(self.nav_buttons[0].font())
@@ -905,53 +647,12 @@ class SettingsDialog(QDialog):
                 self.update_checker.check_failed.disconnect(self.on_check_failed)
             except (TypeError, RuntimeError):
                 pass
-    
-    def animate_entry(self):
-        fade_in_window(self, 0.1, 15)
-    
+
     def setup_ui(self):
-        outer_layout = QVBoxLayout(self)
-        outer_layout.setContentsMargins(6, 6, 6, 6)
-        outer_layout.setSpacing(0)
-        
-        # Rounded Container Chrome
-        self.chrome = QFrame()
-        self.chrome.setObjectName("dialog_chrome")
-        chrome_layout = QVBoxLayout(self.chrome)
-        chrome_layout.setContentsMargins(0, 0, 0, 0)
-        chrome_layout.setSpacing(0)
-        
-        # Title Bar
-        title_bar = QFrame()
-        title_bar.setObjectName("title_bar")
-        title_bar.setFixedHeight(38)
-        title_layout = QHBoxLayout(title_bar)
-        title_layout.setContentsMargins(16, 0, 8, 0)
-        title_layout.setSpacing(10)
+        root_layout = QVBoxLayout(self.body_host)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
 
-        self._header_icons = []
-        self._title_icon = IconLabel("gear", 16)
-        self._header_icons.append(self._title_icon)
-        title_layout.addWidget(self._title_icon)
-
-        title_label = QLabel(t("settings_title", self.lang))
-        title_label.setObjectName("title_label")
-        title_layout.addWidget(title_label)
-        
-        title_layout.addStretch()
-        
-        close_btn = QPushButton("×")
-        close_btn.setObjectName("window_close_btn")
-        close_btn.setToolTip(t("cancel", self.lang))
-        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        close_btn.clicked.connect(self.reject_and_restore)
-        title_layout.addWidget(close_btn)
-        
-        title_bar.mousePressEvent = self._title_mouse_press
-        title_bar.mouseMoveEvent = self._title_mouse_move
-        title_bar.mouseReleaseEvent = self._title_mouse_release
-        chrome_layout.addWidget(title_bar)
-        
         # İçerik Alanı — dört uygulamada aynı iskelet (Lumina): solda renkli simgeli sekmeler, sağda kart sayfaları
         body_widget = QWidget()
         body_row = QHBoxLayout(body_widget)
@@ -966,28 +667,38 @@ class SettingsDialog(QDialog):
 
         self.stack = QStackedWidget()
         self.stack.setObjectName("settingsStack")
+        self._page_cards = []
 
         def new_page():
+            """Bir sayfa = TEK kart (aynı iç boşluk ve aralık); kartın düzenini döndürür."""
             page = QWidget()
-            layout = QVBoxLayout(page)
-            layout.setContentsMargins(0, 0, 0, 0)
-            layout.setSpacing(10)
+            page_layout = QVBoxLayout(page)
+            page_layout.setContentsMargins(0, 0, 0, 0)
+            page_layout.setSpacing(0)
+            card = QFrame()
+            card.setObjectName("card_frame")
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(16, 14, 16, 16)
+            card_layout.setSpacing(10)
+            page_layout.addWidget(card)
+            page_layout.addStretch()
             self.stack.addWidget(page)
-            return layout
+            self._page_cards.append(card)
+            return card_layout
 
-        body_layout = new_page()  # Genel: Görünüm + Davranış
+        def add_section(card_layout, text):
+            """Kart içi bölüm başlığı: simgesiz, nötr yazı renginde 12 pt / 700."""
+            if card_layout.count():
+                card_layout.addSpacing(8)
+            label = QLabel(text)
+            label.setObjectName("section_header")
+            card_layout.addWidget(label)
+            return label
 
-        # ── 1. Görünüm & Tema Kartı ──
-        appearance_card = QFrame()
-        appearance_card.setObjectName("card_frame")
-        appearance_layout = QVBoxLayout(appearance_card)
-        appearance_layout.setContentsMargins(14, 10, 14, 12)
-        appearance_layout.setSpacing(8)
-        
-        app_header, _label, icon = make_section_header("palette", t('appearance', self.lang))
-        self._header_icons.append(icon)
-        appearance_layout.addWidget(app_header)
-        
+        # ── Genel sayfası: Görünüm + Davranış (tek kart, iki bölüm) ──
+        appearance_layout = new_page()
+        add_section(appearance_layout, t('appearance', self.lang))
+
         # Tema & Dil Seçimi (Yan yana)
         controls_row = QHBoxLayout()
         controls_row.setSpacing(14)
@@ -1048,29 +759,20 @@ class SettingsDialog(QDialog):
         for key in ORDERED_ACCENT_KEYS:
             spec = ACCENTS[key]
             btn = QPushButton()
-            btn.setFixedSize(32, 32)
+            btn.setFixedSize(self.ACCENT_DOT, self.ACCENT_DOT)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             label = spec.get("label_tr" if getattr(self, "lang", "tr") == "tr" else "label_en", spec.get("label", key))
-            btn.setToolTip(label)
+            # varsayılan rengin ipucu bunu söyler: "Turkuaz (varsayılan)"
+            btn.setToolTip(t("accent_default_tip", self.lang).format(label) if key == DEFAULT_ACCENT else label)
             btn.clicked.connect(lambda checked, k=key: self._on_accent_selected(k))
             self._accent_buttons[key] = btn
             accent_grid.addWidget(btn)
         
         accent_col.addLayout(accent_grid)
         appearance_layout.addLayout(accent_col)
-        
-        body_layout.addWidget(appearance_card)
-        
-        # ── 2. Davranış Kartı ──
-        behavior_card = QFrame()
-        behavior_card.setObjectName("card_frame")
-        behavior_layout = QVBoxLayout(behavior_card)
-        behavior_layout.setContentsMargins(14, 10, 14, 12)
-        behavior_layout.setSpacing(8)
-        
-        beh_header, _label, icon = make_section_header("bolt", t('behavior', self.lang))
-        self._header_icons.append(icon)
-        behavior_layout.addWidget(beh_header)
+
+        behavior_layout = appearance_layout
+        add_section(behavior_layout, t('behavior', self.lang))
 
         self.start_min_check = QCheckBox(t("start_minimized", self.lang))
         behavior_layout.addWidget(self.start_min_check)
@@ -1082,22 +784,11 @@ class SettingsDialog(QDialog):
         self.show_notif_check = QCheckBox(t("show_notifications", self.lang))
         self.show_notif_check.setToolTip(t("show_notifications_tip", self.lang))
         behavior_layout.addWidget(self.show_notif_check)
-        
-        body_layout.addWidget(behavior_card)
-        body_layout.addStretch()
-        body_layout = new_page()  # Yedekleme
 
-        # ── 3. Yedekleme & Aktarım Kartı ──
-        backup_card = QFrame()
-        backup_card.setObjectName("card_frame")
-        backup_layout = QVBoxLayout(backup_card)
-        backup_layout.setContentsMargins(14, 10, 14, 12)
-        backup_layout.setSpacing(8)
-        
-        backup_header, _label, icon = make_section_header("archive", t('backup_restore', self.lang))
-        self._header_icons.append(icon)
-        backup_layout.addWidget(backup_header)
-        
+        # ── Yedekleme sayfası ──
+        backup_layout = new_page()
+        add_section(backup_layout, t('backup_restore', self.lang))
+
         backup_hint = QLabel(t("backup_hint", self.lang))
         backup_hint.setObjectName("hint_label")
         backup_hint.setWordWrap(True)
@@ -1130,21 +821,10 @@ class SettingsDialog(QDialog):
         
         backup_btn_row.addStretch()
         backup_layout.addLayout(backup_btn_row)
-        
-        body_layout.addWidget(backup_card)
-        body_layout.addStretch()
-        body_layout = new_page()  # Güncellemeler
 
-        # ── 4. Güncellemeler Kartı ──
-        update_card = QFrame()
-        update_card.setObjectName("card_frame")
-        update_layout = QVBoxLayout(update_card)
-        update_layout.setContentsMargins(14, 10, 14, 12)
-        update_layout.setSpacing(8)
-        
-        up_header, _label, icon = make_section_header("refresh", t('updates', self.lang))
-        self._header_icons.append(icon)
-        update_layout.addWidget(up_header)
+        # ── Güncellemeler sayfası ──
+        update_layout = new_page()
+        add_section(update_layout, t('updates', self.lang))
 
         # iki kutu her uygulamada aynı: "Otomatik Kontrol Et" + "Otomatik Kur" (kur, kontrol kapalıyken pasif), ortak kısa ipucu
         self.auto_update_check = QCheckBox(t("auto_update_check", self.lang))
@@ -1166,10 +846,8 @@ class SettingsDialog(QDialog):
         self.check_update_btn.clicked.connect(self.check_for_updates)
         up_btn_row.addWidget(self.check_update_btn)
         
-        from src.utils.updater import UpdateChecker
-        checker = UpdateChecker()
-        current_version = checker.get_current_version()
-        self.update_status = QLabel(t("up_to_date", self.lang).format(current_version))
+        # Durum satırı BOŞ başlar: denetim yapılmadan "Güncel" denmez (ilk sonuç "Kontrol Et"ten sonra yazılır)
+        self.update_status = QLabel("")
         self.update_status.setObjectName("update_status")
         from src.gui.update_check_ui import UpdateCheckAnimator
         self.update_check = UpdateCheckAnimator(self.check_update_btn, self.update_status, self)
@@ -1189,9 +867,6 @@ class SettingsDialog(QDialog):
         if self.update_checker:
             self.update_checker.check_complete.connect(self.on_check_complete)
             self.update_checker.check_failed.connect(self.on_check_failed)
-        
-        body_layout.addWidget(update_card)
-        body_layout.addStretch()
 
         self.nav_buttons = []
         for index, (key, icon) in enumerate((
@@ -1215,15 +890,15 @@ class SettingsDialog(QDialog):
 
         body_row.addWidget(self.sidebar)
         body_row.addWidget(self.stack, 1)
-        chrome_layout.addWidget(body_widget, 1)
-        
-        # ── Alt Butonlar (Sabit Footer) ──
+        root_layout.addWidget(body_widget, 1)
+
+        # ── Alt düğmeler (sabit): İptal solda, ana düğme (Kaydet) en sağda ──
         footer_widget = QWidget()
         footer_layout = QHBoxLayout(footer_widget)
         footer_layout.setContentsMargins(16, 8, 16, 14)
         footer_layout.setSpacing(10)
         footer_layout.addStretch()
-        
+
         cancel_btn = QPushButton(t("cancel", self.lang))
         cancel_btn.setProperty("class", "secondary")
         polish_widget(cancel_btn)
@@ -1231,7 +906,7 @@ class SettingsDialog(QDialog):
         cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         cancel_btn.clicked.connect(self.reject_and_restore)
         footer_layout.addWidget(cancel_btn)
-        
+
         save_btn = QPushButton(t("save", self.lang))
         save_btn.setProperty("class", "primary")
         polish_widget(save_btn)
@@ -1239,24 +914,9 @@ class SettingsDialog(QDialog):
         save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         save_btn.clicked.connect(self.save_and_close)
         footer_layout.addWidget(save_btn)
-        
-        chrome_layout.addWidget(footer_widget)
-        outer_layout.addWidget(self.chrome)
-    
-    def _title_mouse_press(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
-            event.accept()
-    
-    def _title_mouse_move(self, event):
-        if self._drag_pos is not None and event.buttons() == Qt.MouseButton.LeftButton:
-            self.move(event.globalPosition().toPoint() - self._drag_pos)
-            event.accept()
-    
-    def _title_mouse_release(self, event):
-        self._drag_pos = None
-        event.accept()
-    
+
+        root_layout.addWidget(footer_widget)
+
     def _on_accent_selected(self, accent_key: str):
         """Kullanıcı yeni bir vurgu rengi seçtiğinde"""
         self.selected_accent = accent_key
@@ -1277,7 +937,7 @@ class SettingsDialog(QDialog):
                 btn.setStyleSheet(f"""
                     QPushButton {{
                         background-color: {color};
-                        border-radius: 16px;
+                        border-radius: 14px;
                         border: 3px solid {ring};
                     }}
                 """)
@@ -1285,7 +945,7 @@ class SettingsDialog(QDialog):
                 btn.setStyleSheet(f"""
                     QPushButton {{
                         background-color: {color};
-                        border-radius: 16px;
+                        border-radius: 14px;
                         border: 1px solid rgba(0,0,0,0.15);
                     }}
                     QPushButton:hover {{
@@ -1369,14 +1029,18 @@ class SettingsDialog(QDialog):
                 self.lang_combo.setCurrentIndex(idx)
         self.lang_combo.blockSignals(False)
 
-    def reject_and_restore(self):
-        """İptal edildiğinde eski tema ve vurgu rengini geri yükle"""
+    def reject(self):
+        """İptal / ✕ / Esc: canlı önizlenen tema ve vurgu geri alınır (kaydedilmeyen değişiklik ekranda kalmaz)."""
         if self._initial_theme == 'system':
-            is_dark = is_system_dark_mode()
-            actual = 'dark' if is_dark else 'light'
+            actual = 'dark' if is_system_dark_mode() else 'light'
         else:
             actual = 'dark' if 'dark' in self._initial_theme else 'light'
-        self.theme_manager.set_theme(actual, self._initial_accent)
+        if (self.theme_manager.get_current_theme(), self.theme_manager.get_current_accent()) != (actual, self._initial_accent):
+            self.theme_manager.set_theme(actual, self._initial_accent)
+        super().reject()
+
+    def reject_and_restore(self):
+        """Eski ad: `reject` ile aynı."""
         self.reject()
     
     def check_for_updates(self):
@@ -1567,93 +1231,27 @@ def _single_line(text: str) -> str:
 
 
 class HotkeyDialog(FramelessResizableDialog):
-    """Kısayol diyalogu - Modern ve Rounded"""
-    
+    """Kısayol penceresi (ortak `ChromeDialog` çerçevesi; kenarlardan boyutlandırılır)."""
+
     def __init__(self, parent=None, hotkey_data=None):
         super().__init__(parent)
         self.hotkey_data = hotkey_data
         self.is_edit = hotkey_data is not None
         self.lang = getattr(parent, "lang", None) or get_active_language()
-        
+
         self.setWindowTitle(t("hotkey_edit_title", self.lang) if self.is_edit else t("hotkey_new_title", self.lang))
         self.setModal(True)
-        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMinimumSize(480, 260)
         self.setMaximumHeight(900)
         self.resize(600, 420)
-        
-        self._drag_pos = None
+
         self.setup_ui()
-        self._init_frameless_resize()
-        
+
         if self.is_edit:
             self.load_data()
-        
-        self.animate_entry()
-    
-    def showEvent(self, event):
-        super().showEvent(event)
-        apply_window_rounding(self)
-    
-    def animate_entry(self):
-        fade_in_window(self, 0.1, 15)
-    
-    def _title_mouse_press(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
-            event.accept()
-    
-    def _title_mouse_move(self, event):
-        if self._drag_pos is not None and event.buttons() == Qt.MouseButton.LeftButton:
-            self.move(event.globalPosition().toPoint() - self._drag_pos)
-            event.accept()
-    
-    def _title_mouse_release(self, event):
-        self._drag_pos = None
-        event.accept()
-    
-    def setup_ui(self):
-        outer_layout = QVBoxLayout(self)
-        outer_layout.setContentsMargins(6, 6, 6, 6)
-        outer_layout.setSpacing(0)
-        
-        self.chrome = QFrame()
-        self.chrome.setObjectName("dialog_chrome")
-        chrome_layout = QVBoxLayout(self.chrome)
-        chrome_layout.setContentsMargins(0, 0, 0, 0)
-        chrome_layout.setSpacing(0)
-        
-        # Title bar
-        title_bar = QFrame()
-        title_bar.setObjectName("title_bar")
-        title_bar.setFixedHeight(38)
-        title_layout = QHBoxLayout(title_bar)
-        title_layout.setContentsMargins(16, 0, 8, 0)
-        title_layout.setSpacing(10)
 
-        title_layout.addWidget(IconLabel("keyboard", 16))
-        
-        title_label = QLabel(t("hotkey_edit_title", self.lang) if self.is_edit else t("hotkey_new_title", self.lang))
-        title_label.setObjectName("title_label")
-        title_layout.addWidget(title_label)
-        
-        title_layout.addStretch()
-        
-        close_btn = QPushButton("×")
-        close_btn.setObjectName("window_close_btn")
-        close_btn.setToolTip(t("close", self.lang))
-        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        close_btn.clicked.connect(self.reject)
-        title_layout.addWidget(close_btn)
-        
-        title_bar.mousePressEvent = self._title_mouse_press
-        title_bar.mouseMoveEvent = self._title_mouse_move
-        title_bar.mouseReleaseEvent = self._title_mouse_release
-        chrome_layout.addWidget(title_bar)
-        
-        body = QWidget()
-        body_layout = QVBoxLayout(body)
+    def setup_ui(self):
+        body_layout = QVBoxLayout(self.body_host)
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(0)
 
@@ -2074,8 +1672,6 @@ class HotkeyDialog(FramelessResizableDialog):
         footer_layout.addLayout(btn_layout)
         body_layout.addWidget(footer)
         
-        chrome_layout.addWidget(body, 1)
-        outer_layout.addWidget(self.chrome)
         self._setup_save_keys(save_btn, btn_layout)
         
         self.on_action_type_changed(0)
@@ -2240,92 +1836,26 @@ class HotkeyDialog(FramelessResizableDialog):
 
 
 class ExpansionDialog(FramelessResizableDialog):
-    """Metin genişletme - Modern ve Rounded"""
-    
+    """Metin genişletme penceresi (ortak `ChromeDialog` çerçevesi; kenarlardan boyutlandırılır)."""
+
     def __init__(self, parent=None, expansion_data=None):
         super().__init__(parent)
         self.expansion_data = expansion_data
         self.is_edit = expansion_data is not None
         self.lang = getattr(parent, "lang", None) or get_active_language()
-        
+
         self.setWindowTitle(t("expansion_edit_title", self.lang) if self.is_edit else t("expansion_new_title", self.lang))
         self.setModal(True)
-        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMinimumSize(640, 400)
         self.resize(840, 600)
-        
-        self._drag_pos = None
+
         self.setup_ui()
-        self._init_frameless_resize()
-        
+
         if self.is_edit:
             self.load_data()
-        
-        self.animate_entry()
-    
-    def showEvent(self, event):
-        super().showEvent(event)
-        apply_window_rounding(self)
-    
-    def animate_entry(self):
-        fade_in_window(self, 0.1, 15)
-    
-    def _title_mouse_press(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
-            event.accept()
-    
-    def _title_mouse_move(self, event):
-        if self._drag_pos is not None and event.buttons() == Qt.MouseButton.LeftButton:
-            self.move(event.globalPosition().toPoint() - self._drag_pos)
-            event.accept()
-    
-    def _title_mouse_release(self, event):
-        self._drag_pos = None
-        event.accept()
-    
-    def setup_ui(self):
-        outer_layout = QVBoxLayout(self)
-        outer_layout.setContentsMargins(6, 6, 6, 6)
-        outer_layout.setSpacing(0)
-        
-        self.chrome = QFrame()
-        self.chrome.setObjectName("dialog_chrome")
-        chrome_layout = QVBoxLayout(self.chrome)
-        chrome_layout.setContentsMargins(0, 0, 0, 0)
-        chrome_layout.setSpacing(0)
-        
-        # Title bar
-        title_bar = QFrame()
-        title_bar.setObjectName("title_bar")
-        title_bar.setFixedHeight(38)
-        title_layout = QHBoxLayout(title_bar)
-        title_layout.setContentsMargins(16, 0, 8, 0)
-        title_layout.setSpacing(10)
 
-        title_layout.addWidget(IconLabel("textdoc", 16))
-        
-        title_label = QLabel(t("expansion_edit_title", self.lang) if self.is_edit else t("expansion_new_title", self.lang))
-        title_label.setObjectName("title_label")
-        title_layout.addWidget(title_label)
-        
-        title_layout.addStretch()
-        
-        close_btn = QPushButton("×")
-        close_btn.setObjectName("window_close_btn")
-        close_btn.setToolTip(t("close", self.lang))
-        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        close_btn.clicked.connect(self.reject)
-        title_layout.addWidget(close_btn)
-        
-        title_bar.mousePressEvent = self._title_mouse_press
-        title_bar.mouseMoveEvent = self._title_mouse_move
-        title_bar.mouseReleaseEvent = self._title_mouse_release
-        chrome_layout.addWidget(title_bar)
-        
-        body = QWidget()
-        body_layout = QVBoxLayout(body)
+    def setup_ui(self):
+        body_layout = QVBoxLayout(self.body_host)
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(0)
 
@@ -2426,8 +1956,6 @@ class ExpansionDialog(FramelessResizableDialog):
         footer_layout.addLayout(btn_layout)
         body_layout.addWidget(footer)
         
-        chrome_layout.addWidget(body, 1)
-        outer_layout.addWidget(self.chrome)
         self._setup_save_keys(save_btn, btn_layout)
     
     def paste_plain_text(self):
@@ -3056,7 +2584,7 @@ class MainWindow(QMainWindow):
         Hiçbiri görünmüyorsa (tepsideyken) None."""
         modal = QApplication.activeModalWidget()
         if modal is not None and modal is not self and modal.isVisible():
-            return modal
+            return getattr(modal, "body_host", None) or modal   # ChromeDialog: gölge payının içindeki gövde
         if self.isVisible() and not self.isMinimized():
             return getattr(self, 'app_chrome', None) or self
         return None
@@ -3246,19 +2774,25 @@ class MainWindow(QMainWindow):
         title_bar.mouseDoubleClickEvent = self.title_bar_double_click
         
         layout = QHBoxLayout(title_bar)
-        layout.setContentsMargins(14, 0, 8, 0)
+        layout.setContentsMargins(10, 0, 6, 0)   # MediaCompressor başlığıyla aynı kenar boşlukları
         layout.setSpacing(10)
-        
-        # Uygulama ikonu ve başlık
+
+        # Uygulama ikonu ve başlık: 22 px simge, simge ile ad arası 6 px (MediaCompressor ile aynı)
+        brand = QHBoxLayout()
+        brand.setContentsMargins(0, 0, 0, 0)
+        brand.setSpacing(6)
         icon_label = QLabel()
+        icon_label.setFixedSize(22, 22)
+        icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         icon = self.get_app_icon()
         if icon:
-            icon_label.setPixmap(icon.pixmap(20, 20))
-        layout.addWidget(icon_label)
-        
+            icon_label.setPixmap(icon.pixmap(22, 22))
+        brand.addWidget(icon_label)
+
         title_label = QLabel("FlexiKey")
         title_label.setObjectName("title_label")
-        layout.addWidget(title_label)
+        brand.addWidget(title_label)
+        layout.addLayout(brand)
         
         layout.addStretch(1)
         
@@ -3286,27 +2820,28 @@ class MainWindow(QMainWindow):
         self.update_btn.setVisible(False)
         controls_layout.addWidget(self.update_btn)
 
+        # Pencere düğmeleri dört uygulamada aynı: 34x28, 16 px ÇİZİM glif (metin glifi yok), 6 px köşe
+        control_ink = lambda hot: self._title_palette()["text" if hot else "text_muted"]  # noqa: E731
+
         # Minimize button
-        self.minimize_btn = QPushButton("−")
-        self.minimize_btn.setObjectName("window_control_btn")
+        self.minimize_btn = TitleGlyphButton(MINIMIZE, control_ink)
         self.minimize_btn.setToolTip(t("minimize", self.lang))
-        self.minimize_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.minimize_btn.setAccessibleName(t("minimize", self.lang))
         self.minimize_btn.clicked.connect(self.showMinimized)
         controls_layout.addWidget(self.minimize_btn)
 
         # Maximize/Restore button: glif ve ipucu pencere durumunu izler (changeEvent -> _sync_maximize_button)
-        self.maximize_btn = TitleGlyphButton(
-            MAXIMIZE, lambda hot: self._title_palette()["text" if hot else "text_muted"]
-        )
+        self.maximize_btn = TitleGlyphButton(MAXIMIZE, control_ink)
         self.maximize_btn.clicked.connect(self.toggle_maximize)
         controls_layout.addWidget(self.maximize_btn)
         self._sync_maximize_button()
         
         # Close button
-        self.close_btn = QPushButton("×")
-        self.close_btn.setObjectName("window_close_btn")
+        self.close_btn = TitleGlyphButton(
+            CLOSE, lambda hot: "#ffffff" if hot else self._title_palette()["text_muted"], object_name="window_close_btn"
+        )
         self.close_btn.setToolTip(t("close", self.lang))
-        self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.close_btn.setAccessibleName(t("close", self.lang))
         self.close_btn.clicked.connect(self.close)
         controls_layout.addWidget(self.close_btn)
         
@@ -3442,7 +2977,7 @@ class MainWindow(QMainWindow):
 
         edit_btn = seg('seg', on_edit)
         toggle_btn = seg('seg', on_toggle)
-        delete_btn = seg('seg', on_delete)  # kardeşleri gibi nötr; kırmızı yalnızca onay kutusundaki "Sil" düğmesinde
+        delete_btn = seg('seg', on_delete)  # kardeşleri gibi nötr (silme onay sormaz; bildirimde "Geri Al" vardır)
         for index, btn in enumerate((edit_btn, toggle_btn, delete_btn)):
             if index:
                 sep = QFrame()
@@ -3627,10 +3162,12 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"{t('app_title', lang)} - {t('window_subtitle', lang)}")
         if hasattr(self, 'minimize_btn'):
             self.minimize_btn.setToolTip(t("minimize", lang))
+            self.minimize_btn.setAccessibleName(t("minimize", lang))
         self._sync_maximize_button()
         self._sync_update_button()
         if hasattr(self, 'close_btn'):
             self.close_btn.setToolTip(t("close", lang))
+            self.close_btn.setAccessibleName(t("close", lang))
             
         if hasattr(self, 'hotkey_add_btn'):
             self._apply_toolbar_labels("hotkey", lang)
@@ -3656,7 +3193,7 @@ class MainWindow(QMainWindow):
         settings = self.settings_manager.load_settings()
         
         # Bildirim ayarını yükle ve uygula
-        show_notif = settings.get('show_notifications', False)
+        show_notif = settings.get('show_notifications', DEFAULT_SETTINGS['show_notifications'])
         self.notification_manager.set_enabled(show_notif)
         
         # Tema yükle (sistem teması desteği - Registry'den)
@@ -3989,23 +3526,17 @@ class MainWindow(QMainWindow):
         if row < 0:
             return   # seçim yok: düğmeler pasif, diyalog açılmaz
         
-        reply = MessageBox.question(
-            self, t("confirm_delete", self.lang),
-            t("confirm_delete_hotkey", self.lang),
-            MessageBox.StandardButton.Yes | MessageBox.StandardButton.No
-        )
-        
-        if reply == MessageBox.StandardButton.Yes:
-            settings = self.settings_manager.load_settings()
-            hotkey = settings['hotkeys'][row]
-            
-            self.hotkey_manager.remove_hotkey(hotkey['shortcut'])
-            self.settings_manager.remove_hotkey(hotkey['shortcut'])
+        # Onay sorusu yok: silme hemen yapılır, güvenlik ağı bildirimdeki "Geri Al"dır.
+        settings = self.settings_manager.load_settings()
+        hotkey = settings['hotkeys'][row]
 
-            self.load_hotkeys()
-            # "Geri Al": kayıt (gizli değer dahil, yalnızca bellekte) birkaç saniye tutulur, eski yerine geri konur
-            _feedback(self, t("hotkey_deleted", self.lang).format(format_shortcut_for_display(hotkey['shortcut'])),
-                      "info", t("toast_undo", self.lang), lambda h=hotkey, r=row: self._restore_hotkey(h, r))
+        self.hotkey_manager.remove_hotkey(hotkey['shortcut'])
+        self.settings_manager.remove_hotkey(hotkey['shortcut'])
+
+        self.load_hotkeys()
+        # "Geri Al": kayıt (gizli değer dahil, yalnızca bellekte) birkaç saniye tutulur, eski yerine geri konur
+        _feedback(self, t("hotkey_deleted", self.lang).format(format_shortcut_for_display(hotkey['shortcut'])),
+                  "info", t("toast_undo", self.lang), lambda h=hotkey, r=row: self._restore_hotkey(h, r))
 
     def _restore_hotkey(self, hotkey: dict, row: int):
         """Silinen kısayolu eski sırasına geri koyar (bu arada aynı kısayol yeniden eklendiyse dokunmaz)."""
@@ -4103,22 +3634,16 @@ class MainWindow(QMainWindow):
         if row < 0:
             return   # seçim yok: düğmeler pasif, diyalog açılmaz
         
-        reply = MessageBox.question(
-            self, t("confirm_delete", self.lang),
-            t("confirm_delete_expansion", self.lang),
-            MessageBox.StandardButton.Yes | MessageBox.StandardButton.No
-        )
-        
-        if reply == MessageBox.StandardButton.Yes:
-            settings = self.settings_manager.load_settings()
-            exp = settings['expansions'][row]
-            
-            self.hotkey_manager.remove_expansion(exp['trigger'])
-            self.settings_manager.remove_expansion(exp['trigger'])
+        # Onay sorusu yok: silme hemen yapılır, güvenlik ağı bildirimdeki "Geri Al"dır.
+        settings = self.settings_manager.load_settings()
+        exp = settings['expansions'][row]
 
-            self.load_expansions()
-            _feedback(self, t("expansion_deleted", self.lang).format(exp['trigger']),
-                      "info", t("toast_undo", self.lang), lambda e=exp, r=row: self._restore_expansion(e, r))
+        self.hotkey_manager.remove_expansion(exp['trigger'])
+        self.settings_manager.remove_expansion(exp['trigger'])
+
+        self.load_expansions()
+        _feedback(self, t("expansion_deleted", self.lang).format(exp['trigger']),
+                  "info", t("toast_undo", self.lang), lambda e=exp, r=row: self._restore_expansion(e, r))
 
     def _restore_expansion(self, exp: dict, row: int):
         """Silinen genişletmeyi eski sırasına geri koyar (bu arada aynı tetikleyici yeniden eklendiyse dokunmaz)."""
@@ -4174,7 +3699,7 @@ class MainWindow(QMainWindow):
     def card_menu(self, prefix: str, row: int) -> QMenu | None:
         """Kartın menüsü: Düzenle · Pasif Yap / Aktif Yap · Kopyala · — · Sil.
 
-        Eylemler araç çubuğu, çift tık ve Delete tuşuyla aynı yöntemlere gider (silme onayı dahil). Gizli öğe de
+        Eylemler araç çubuğu, çift tık ve Delete tuşuyla aynı yöntemlere gider (silme onay sormaz; "Geri Al" vardır). Gizli öğe de
         kopyalanır ama pano geçmişine / buluta girmez ve SECRET_CLIPBOARD_MS sonra panodan silinir (copy_item);
         bu bilgisayarda açılamayan (kilitli) gizli öğede kopyalanacak değer yoktur: Kopyala pasif kalır."""
         record = self._card_record(prefix, row)
@@ -4420,7 +3945,7 @@ class MainWindow(QMainWindow):
         if action_type == 'error':
             self.notification_manager.error(description)
         else:
-            self.notification_manager.info(description)
+            self.notification_manager.info(description, title=t("notif_action_done", self.lang))
     
     def reload_settings(self):
         # Sadece kısayolları temizle (genişletmeleri değil!)
@@ -4591,8 +4116,8 @@ class MainWindow(QMainWindow):
             if options['theme']:
                 filtered_settings['theme'] = settings.get('theme', 'system')
             if options['behavior']:
-                filtered_settings['start_minimized'] = settings.get('start_minimized', False)
-                filtered_settings['show_notifications'] = settings.get('show_notifications', False)
+                filtered_settings['start_minimized'] = settings.get('start_minimized', DEFAULT_SETTINGS['start_minimized'])
+                filtered_settings['show_notifications'] = settings.get('show_notifications', DEFAULT_SETTINGS['show_notifications'])
             if options['update']:
                 filtered_settings['update_url'] = settings.get('update_url', '')
                 filtered_settings['auto_update_check'] = settings.get('auto_update_check', True)
@@ -4756,4 +4281,4 @@ class MainWindow(QMainWindow):
         self._clear_resize_cursor()
         event.ignore()
         self.hide()
-        self.notification_manager.info(t("running_in_tray", self.lang))
+        self.notification_manager.info(t("running_in_tray", self.lang), title=t("notif_in_tray", self.lang))

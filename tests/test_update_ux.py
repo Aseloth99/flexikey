@@ -60,9 +60,20 @@ class OnUpdateAvailableTest(unittest.TestCase):
 
     def test_mandatory_update_installs_in_background_without_dialog(self):
         app = self._app()
-        app._on_update_available("2.0.0", "https://x", "", True, 100, "ab")
+        app._on_update_available("2.0.0", "https://x", "", True, 100, "ab" * 32)
         app._start_silent_update.assert_called_once()
         app._schedule_auto_update.assert_not_called()
+
+    def test_mandatory_update_without_a_server_sha256_is_never_installed_silently(self):
+        """6 Aralık 2026 tutarlılık planı A1: sunucu SHA-256 vermediyse zorunlu güncelleme de kendiliğinden kurulmaz;
+        sürüm düğmede/tepside bekler (isteğe bağlı güncelleme gibi sunulur)."""
+        for checksum in ("", None, "ab", "z" * 64):
+            app = self._app()
+            app._on_update_available("2.0.0", "https://x", "", True, 100, checksum)
+            app._start_silent_update.assert_not_called()
+            app.main_window.set_update_available.assert_called_once_with("2.0.0")
+            app.tray_manager.set_update_available.assert_called_once_with("2.0.0")
+            app._schedule_auto_update.assert_called_once()
 
 
 class AutoUpdateTest(unittest.TestCase):

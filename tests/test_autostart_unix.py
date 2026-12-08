@@ -1,5 +1,6 @@
 """autostart_unix.py birim testleri: geçici HOME'da dosya içerikleri, aç/kapat, idempotentlik, güvenlik."""
 
+import _registry_guard  # noqa: F401,E402  (testler gerçek kayıt defterine yazamaz)
 import os
 import plistlib
 import sys

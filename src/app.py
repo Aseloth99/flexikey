@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import QApplication
 
 from src.core.hotkey_manager import HotkeyManager
 from src.gui.main_window import MainWindow
+from src.gui import update_check_ui
 from src.gui.message_box import configure as configure_message_box
 from src.gui.notification_manager import NotificationManager
 from src.gui.tray_manager import TrayManager
@@ -17,7 +18,7 @@ from src.utils import self_update, startup
 from src.utils.helpers import log_info
 from src.utils.locales import get_active_language
 from src.utils.settings_manager import SettingsManager, format_settings_warning, register_saved_items
-from src.utils.theme_manager import ThemeManager
+from src.utils.theme_manager import ThemeManager, apply_app_font, combo_arrow_qss, readable_accent_text
 from src.utils.update_installer import BackgroundJob, UpdateInstaller
 from src.utils.updater import UpdateChecker
 
@@ -60,6 +61,7 @@ class FlexiKeyApp:
         self.app.setQuitOnLastWindowClosed(False)
         self.app.setApplicationName("FlexiKey")
         self.app.setOrganizationName("FlexiKey")
+        apply_app_font(self.app)   # yazı tipi ipucu ayarı (MediaCompressor ile aynı)
         for effect in (
             Qt.UIEffect.UI_AnimateCombo,
             Qt.UIEffect.UI_AnimateMenu,
@@ -82,6 +84,7 @@ class FlexiKeyApp:
         self._updating = False   # bu süreç kendini güncelledi ve çıkıyor: sağlıklı sayma/yan dosya temizliği yapılmaz
         self._updated_from = self_update.updated_from(sys.argv)
         self._self_update_startup()
+        self._cleanup_stale_downloads()
 
         # Single instance local server
         from PyQt6.QtNetwork import QLocalServer
@@ -98,14 +101,18 @@ class FlexiKeyApp:
         # Initialize managers
         self.settings_manager = SettingsManager()
         # "İlk kurulum" = ayar dosyası HİÇ yok. Dosya oluşmadan ÖNCE (ilk yükleme/kayıttan önce) sorulur.
-        first_run = self.settings_manager.is_first_run()
+        first_run = self._first_run = self.settings_manager.is_first_run()
         self.theme_manager = ThemeManager(self.app)
         # Özel hata/bilgi/soru kutuları (Qt'nin yerleşik kutusu yok): paleti her açılışta temadan/vurgudan okur
         configure_message_box(
             palette_provider=self.theme_manager.get_palette,
             app_icon_provider=lambda: QApplication.windowIcon(),
             lang_provider=lambda: get_active_language(),
+            combo_arrow_provider=combo_arrow_qss,
         )
+        # Ayarlar > "Kontrol Et" sonucundaki "yeni sürüm" satırı sabit mavi değil, seçili vurgunun okunur tonu
+        update_check_ui.configure(accent_text_provider=lambda dark: readable_accent_text(
+            dark, self.theme_manager.get_current_accent()))
         self.hotkey_manager = HotkeyManager()
 
         # Initialize notification manager
@@ -213,6 +220,17 @@ class FlexiKeyApp:
         QTimer.singleShot(int(self_update.HEALTHY_AFTER_SECONDS * 1000), self._confirm_healthy)
         self.app.aboutToQuit.connect(self._on_about_to_quit)
 
+    @staticmethod
+    def _cleanup_stale_downloads():
+        """Yarıda kalmış güncelleme indirmelerinin `.part` artıkları açılışta silinir (açılışı asla engellemez)."""
+        try:
+            from src.utils.update_installer import cleanup_stale_parts
+            removed = cleanup_stale_parts()
+            if removed:
+                log_info(f"Yarım kalmış güncelleme indirmesi temizlendi: {removed} dosya")
+        except Exception:
+            pass
+
     def _confirm_healthy(self, tries_left: int = 30):
         """Yeni sürüm yeterince çalıştı: güncellemenin bıraktığı `.old` ve yan dosyalar silinir. O an başka bir
         programın tuttuğu dosya (ör. antivirüs taraması) bir süre dakikada bir yeniden denenir."""
@@ -240,8 +258,8 @@ class FlexiKeyApp:
         lang = self._lang()
         message = t("update_installed_toast", lang).format(app=t("app_title", lang), version=version)
         log_info(f"Guncelleme tamamlandi: v{self._updated_from} -> v{version}")
-        try:
-            self.tray_manager.tray_icon.showMessage(t("app_title", lang), message, QSystemTrayIcon.MessageIcon.Information, 8000)
+        try:  # bilgi balonu: "Masaüstü Bildirimlerini Göster" kapalıysa gösterilmez (NotificationManager geçidi)
+            self.notification_manager.info(message, 8000, title=t("notif_update_installed", lang))
         except Exception:
             pass
 
@@ -263,18 +281,20 @@ class FlexiKeyApp:
             actual_theme = 'dark' if 'dark' in theme else 'light'
             self.theme_manager.set_theme(actual_theme, accent)
 
-        # Show in tray on startup
-        # Ayarlara VEYA komut satırı argümanına bak
-        should_min = settings.get('start_minimized', False)
-        if "--minimized" in sys.argv:
-            should_min = True
-        if self_update.wants_window(sys.argv):
-            should_min = False   # güncellemeden önce pencere açıktı: yeni sürüm de açık gelir ("simge durumunda başlat"ı geçersiz kılar)
-
-        if should_min:
+        if self.should_start_hidden(sys.argv, getattr(self, '_first_run', False)):
             self.main_window.hide()
         else:
             self.main_window.show()
+
+    @staticmethod
+    def should_start_hidden(argv, first_run: bool = False) -> bool:
+        """Pencere yalnızca `--minimized` ile (oturum açılışındaki otomatik başlatma ya da tepsideyken yapılan güncellemenin
+        yeniden başlatması) gizli açılır. Elle başlatmada "Tepside Simge Durumunda Başlat" açık olsa da pencere görünür:
+        o ayar yalnızca otomatik başlatma komutuna `--minimized` ekler. İlk kurulumda ve güncellemeden önce pencere
+        açıktıysa (`--show-window`) pencere her zaman görünür."""
+        if first_run or self_update.wants_window(argv):
+            return False
+        return "--minimized" in argv
 
     def _start_hotkeys(self):
         """Kısayol ve genişletmeleri yükle, dinleyiciyi başlat"""
@@ -343,10 +363,13 @@ class FlexiKeyApp:
         self.main_window.set_update_available(version)
         self.tray_manager.set_update_available(version)
 
-        # Zorunlu güncellemeler kullanıcı arayüzünü kesmeden arka planda kurulur.
-        if is_mandatory:
+        # Zorunlu güncellemeler kullanıcı arayüzünü kesmeden arka planda kurulur; ama YALNIZCA sunucu SHA-256 verdiyse.
+        # Doğrulanamayan paket kimse görmeden kurulmaz: sürüm düğmede/tepside bekler, kullanıcı elle kurabilir.
+        if is_mandatory and update_has_checksum(checksum):
             self._start_silent_update()
             return
+        if is_mandatory:
+            log_info("Zorunlu güncelleme sağlama toplamı içermiyor: sessizce kurulmayacak (düğmeyle elle kurulabilir)")
 
         self._schedule_auto_update()
 
@@ -605,7 +628,7 @@ class FlexiKeyApp:
         log_info("Zorunlu guncelleme indirildi, kuruluyor" if mandatory else "Guncelleme indirildi, kuruluyor")
         try:
             self.tray_manager.tray_icon.showMessage(
-                t("app_title", lang), message, QSystemTrayIcon.MessageIcon.Information, 8000
+                t("notif_update_installing", lang), message, QSystemTrayIcon.MessageIcon.Information, 8000
             )
         except Exception:
             pass
@@ -700,7 +723,7 @@ class FlexiKeyApp:
         lang = self._lang()
         try:
             self.tray_manager.tray_icon.showMessage(
-                t("app_title", lang), t("update_auto_failed", lang), QSystemTrayIcon.MessageIcon.Warning, 8000
+                t("notif_update_failed", lang), t("update_auto_failed", lang), QSystemTrayIcon.MessageIcon.Warning, 8000
             )
         except Exception:
             pass

@@ -33,7 +33,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     'theme': 'system',
     'accent': 'cyan',
     'start_minimized': True,
-    'show_notifications': False,
+    'show_notifications': True,
     'hotkeys': [],
     'expansions': [],
     'update_url': '',

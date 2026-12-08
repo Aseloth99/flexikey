@@ -21,6 +21,12 @@ def restore_window(window) -> None:
     window.show()
 
 
+def window_shown(window) -> bool:
+    """Pencere gerçekten ekranda mı: görünür VE simge durumunda değil (simge durumundaki pencere "gizli" sayılır;
+    menü "Göster" der ve tıklayınca pencere geri gelir)."""
+    return bool(window.isVisible() and not window.isMinimized())
+
+
 class TrayManager(QObject):
     """Sistem tepsisi yöneticisi"""
 
@@ -61,7 +67,7 @@ class TrayManager(QObject):
         menu.setObjectName("tray_menu")
         self.menu = menu
 
-        # En üstte "Güncelle · vX" (kalın, simgeli) ve altında ayırıcı; yalnızca güncelleme bekliyorsa görünür.
+        # En üstte "Güncelle · vX" (kalın, simgeli; ayırıcı yok); yalnızca güncelleme bekliyorsa görünür.
         # Tıklayınca doğrudan kurmaz: güncelleme penceresini açar (sürüm notları, boyut, "Şimdi Güncelle").
         # Renkli menü simgeleri (Lumina ⋯ menüsüyle aynı anlam/renk): güncelle yeşil, göster çivit göz, ayarlar mor dişli,
         # dil vurgu küre, hızlı eylemler sarı şimşek, çıkış kırmızı kapı. Tema alt menüsü kendi tema simgesini korur.
@@ -71,12 +77,12 @@ class TrayManager(QObject):
         self.update_action.setFont(update_font)
         self.update_action.triggered.connect(self.show_update_window)
         menu.addAction(self.update_action)
-        self.update_separator = menu.addSeparator()
+        self.update_separator = None   # tepsi menüsünde ayırıcı yok (beş uygulamada aynı düz liste)
         self._apply_update_state(lang)
 
         # Göster/Gizle: pencere durumuna göre DİNAMİK (menü her açılışta yeniden okunur)
         self.show_action = QAction(
-            menu_icon("view"), t("tray_hide", lang) if self.main_window.isVisible() else t("tray_show", lang), menu)
+            menu_icon("view"), t("tray_hide", lang) if window_shown(self.main_window) else t("tray_show", lang), menu)
         self.show_action.triggered.connect(self.toggle_window)
         menu.addAction(self.show_action)
 
@@ -123,9 +129,7 @@ class TrayManager(QObject):
             self.lang_menu.addAction(act)
             self._lang_actions[code] = act
         self.update_language_menu()
-        
-        menu.addSeparator()
-        
+
         self.quick_menu = menu.addMenu(t("tray_quick_actions", lang))
         self.quick_menu.setIcon(menu_icon("bolt"))
         
@@ -136,8 +140,6 @@ class TrayManager(QObject):
         self.reload_config_action = QAction(t("tray_reload_config", lang), menu)
         self.reload_config_action.triggered.connect(self.reload_configuration)
         self.quick_menu.addAction(self.reload_config_action)
-        
-        menu.addSeparator()
 
         self.exit_action = QAction(menu_icon("exit"), t("tray_exit", lang), menu)
         self.exit_action.triggered.connect(self.exit_application)
@@ -232,7 +234,7 @@ class TrayManager(QObject):
             return
         from src.utils.locales import get_active_language, t
         lang = get_active_language(self.main_window.settings_manager.load_settings())
-        self.show_action.setText(t("tray_hide", lang) if self.main_window.isVisible() else t("tray_show", lang))
+        self.show_action.setText(t("tray_hide", lang) if window_shown(self.main_window) else t("tray_show", lang))
 
     def refresh_icons(self, *_):
         """Vurgu/tema değişince menü simgelerini yeniden boyar (mavi/gök aileden olanlar vurguyu izler)."""
@@ -277,7 +279,7 @@ class TrayManager(QObject):
         """Pencereyi göster/gizle"""
         from src.utils.locales import get_active_language, t
         lang = get_active_language(self.main_window.settings_manager.load_settings())
-        if self.main_window.isVisible():
+        if window_shown(self.main_window):
             self.main_window.hide()
             self.show_action.setText(t("tray_show", lang))
         else:
@@ -339,7 +341,7 @@ class TrayManager(QObject):
 
     def retranslate(self, lang: str):
         from src.utils.locales import t
-        visible = self.main_window.isVisible()
+        visible = window_shown(self.main_window)
         self.show_action.setText(t("tray_hide", lang) if visible else t("tray_show", lang))
         if hasattr(self, "settings_action"):
             self.settings_action.setText(t("settings", lang))

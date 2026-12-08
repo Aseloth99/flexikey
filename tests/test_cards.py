@@ -3,6 +3,8 @@ durum hapı yazıyla gösterilir; boş listede eylem düğmesi çalışır."""
 
 from __future__ import annotations
 
+import _registry_guard  # noqa: F401,E402  (testler gerçek kayıt defterine yazamaz)
+
 import os
 import pathlib
 import sys

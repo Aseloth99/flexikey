@@ -1,5 +1,6 @@
 """Güncelleme penceresi sürüm notları: düz metinde satır sonları korunur, HTML ise HTML olarak gösterilir."""
 
+import _registry_guard  # noqa: F401,E402  (testler gerçek kayıt defterine yazamaz)
 import os
 import sys
 import unittest

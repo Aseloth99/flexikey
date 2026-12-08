@@ -1,4 +1,4 @@
-"""Özel başlık çubuklu (çerçevesiz) pencere gövdesi: içerik taşıyan pencereler (FlexiKey'de Güncelleme penceresi).
+"""Özel başlık çubuklu (çerçevesiz) pencere gövdesi: Ayarlar, Kısayol, Genişletme, İçe/Dışa Aktar ve Güncelleme pencereleri.
 
 Ana pencerenin çerçevesiyle aynı görünüm (12 px köşe, 2 px vurgu üst çizgisi, 38 px başlık çubuğu: uygulama simgesi +
 başlık + ✕). Çerçeve çizimi, başlık çubuğu ve palet `message_box` modülündeki ortak kutudan gelir (uygulamanın temasını
@@ -22,7 +22,7 @@ from PyQt6.QtCore import QEvent, QPoint, QRectF, QSize, Qt
 from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QAbstractButton, QApplication, QDialog, QFrame, QScrollArea, QVBoxLayout, QWidget
 
-from src.gui.window_glyphs import MAXIMIZE, RESTORE, paint_glyph
+from src.gui.window_glyphs import BUTTON_SIZE, MAXIMIZE, RESTORE, paint_glyph
 
 from src.gui.message_box import (  # noqa: PLC2701 (ortak modülün çerçeve parçaları; aynı projede, testle korunur)
     _SHADOW,
@@ -54,7 +54,7 @@ class _MaxButton(QAbstractButton):
         super().__init__(parent)
         self._pal = pal
         self._maximized = False
-        self.setFixedSize(32, 26)
+        self.setFixedSize(*BUTTON_SIZE)   # dört uygulamada ortak pencere düğmesi ölçüsü: 34x28
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         _plain(self, "mb_max")
@@ -151,6 +151,7 @@ class ChromeDialog(_ChromeDialog):
         # ✕ = işletim sistemi çerçevesindeki X gibi close(): closeEvent temizlikleri çalışır, QDialog.closeEvent reject()'i çağırır
         bar.close_btn.clicked.disconnect()
         bar.close_btn.clicked.connect(lambda _checked=False: self.close())
+        bar.close_btn.setFixedSize(*BUTTON_SIZE)   # ortak kutunun 32x26'lık ✕ düğmesi içerik pencerelerinde 34x28
         self._cd_bar = bar
         self._cd_max = None
         if self._cd_resizable:

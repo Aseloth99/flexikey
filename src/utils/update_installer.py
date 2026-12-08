@@ -26,7 +26,7 @@ from PyQt6.QtCore import QObject, pyqtSignal
 from src.utils import self_update
 from src.utils.helpers import log_error, log_info, log_warning
 from src.utils.locales import get_active_language, t
-from src.utils.updater import as_size, trusted_update_host, validate_download_url
+from src.utils.updater import as_size, is_local_dev_host, trusted_update_host, validate_download_url
 
 _SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
 PACKAGE_NAME = "FlexiKey_Update.pkg"
@@ -75,16 +75,20 @@ class BackgroundJob:
         return self._thread.is_alive()
 
 
-class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Yönlendirmeler yalnızca https'e (veya loopback'e) gidebilir; https -> http indirgemesi yok."""
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Yönlendirmeyi izlemeden ÖNCE hedef adres ilk adresle AYNI kurallarla doğrulanır (TransferTCP / Lumina ile aynı):
+    https, 443, kimlik bilgisi yok ve güvenilen ana makine (ya da alt alan adı). Başka sunucuya yönlendirme reddedilir."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        validate_download_url(newurl)  # ana makine kısıtı yok (CDN yönlendirmesi olabilir), şema kısıtı var
+        try:
+            validate_download_url(newurl, trusted_update_host())
+        except ValueError as reason:
+            raise urllib.error.URLError(f"Yönlendirme reddedildi: {reason}") from None
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def _open_url(request, ssl_context):
-    handlers = [_HttpsOnlyRedirectHandler()]
+    handlers = [_SafeRedirectHandler()]
     if ssl_context is not None:
         handlers.append(urllib.request.HTTPSHandler(context=ssl_context))
     return urllib.request.build_opener(*handlers).open(request, timeout=30)
@@ -97,6 +101,66 @@ def _remove(path: Optional[str]) -> None:
         os.remove(path)
     except OSError:
         pass
+
+
+STALE_PART_SECONDS = 2 * 3600   # sahibi hâlâ çalışıyor görünen (pid yeniden kullanılmış olabilir) kısmi dosya bu kadar eskiyse silinir
+
+
+def _pid_alive(pid: int) -> bool:
+    """Süreç hâlâ çalışıyor mu (yalnızca Windows'ta kesin; başka yerde ya da okunamazsa True = dokunma)."""
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() == 5  # erişim reddedildi: süreç var; aksi halde yok
+        try:
+            code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return True
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return True
+
+
+def cleanup_stale_parts(temp_dir: Optional[str] = None, now: Optional[float] = None,
+                        pid_alive: Callable[[int], bool] = _pid_alive) -> int:
+    """Açılışta: yarıda kalmış indirmelerin `FlexiKey_Update.pkg.<pid>.<zaman>.part` artıkları silinir (indirme sürerken
+    uygulama kapatıldıysa / çöktüyse %TEMP%'te birikirdi). Sahibi (adındaki pid) hâlâ çalışan dosyaya dokunulmaz;
+    o da STALE_PART_SECONDS'tan eskiyse (pid başka sürece geçmiş) silinir. Silinen dosya sayısını döndürür; hata yükseltmez."""
+    folder = temp_dir or tempfile.gettempdir()
+    prefix = PACKAGE_NAME + "."
+    removed = 0
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return 0
+    moment = time.time() if now is None else now
+    for name in names:
+        if not (name.startswith(prefix) and name.endswith(".part")):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            owner = name[len(prefix):].split(".")[0]
+            if owner.isdigit():
+                pid = int(owner)
+                fresh = moment - os.path.getmtime(path) < STALE_PART_SECONDS
+                if pid == os.getpid() or (fresh and pid_alive(pid)):
+                    continue
+            os.remove(path)
+            removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 class _Cancelled(Exception):
@@ -281,7 +345,7 @@ class UpdateInstaller(QObject):
             _remove(final)
 
             parsed_url = urllib.parse.urlparse(download_url)
-            is_localhost = parsed_url.hostname in ('localhost', '127.0.0.1', '::1')
+            is_localhost = is_local_dev_host(parsed_url.hostname)
             ssl_context = ssl._create_unverified_context() if is_localhost else None
 
             # Add cache-busting parameter to URL to prevent caching

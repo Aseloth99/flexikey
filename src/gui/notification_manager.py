@@ -33,7 +33,7 @@ class NotificationManager(QObject):
     def __init__(self, tray_icon: QSystemTrayIcon = None):
         super().__init__()
         self.tray_icon = tray_icon
-        self.enabled = False  # Varsayılan kapalı
+        self.enabled = True   # ayar yüklenene dek varsayılan (DEFAULT_SETTINGS["show_notifications"]) ile aynı: açık
         self._lang = "tr"
         self._notifier = Notifier(
             "FlexiKey",
@@ -56,10 +56,10 @@ class NotificationManager(QObject):
             return
         self._notifier.notify(title, message, critical=(icon_type == 'error'), timeout_ms=duration)
 
-    def info(self, message: str, duration: int = 3000):
-        """Bilgi bildirimi"""
+    def info(self, message: str, duration: int = 3000, title: str | None = None):
+        """Bilgi bildirimi. Başlık uygulama adı değil OLAYIN adıdır (ör. "Güncelleme Kuruldu"); verilmezse "Bilgi"."""
         from src.utils.locales import t
-        self.show(t("app_title", self._lang), message, 'info', duration)
+        self.show(title or t("notif_info", self._lang), message, 'info', duration)
     
     def success(self, message: str, duration: int = 3000):
         """Başarı bildirimi"""

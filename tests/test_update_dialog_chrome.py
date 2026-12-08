@@ -4,6 +4,8 @@ indirme sürerken Esc/✕ = iptal, kurulumda kapanmaz, sinyaller ve durumlar ayn
 
 from __future__ import annotations
 
+import _registry_guard  # noqa: F401,E402  (testler gerçek kayıt defterine yazamaz)
+
 import os
 import pathlib
 import sys
@@ -178,18 +180,23 @@ class NoNativeTitleBarLeftTests(unittest.TestCase):
                 if not isinstance(node, ast.ClassDef):
                     continue
                 bases = {b.id for b in node.bases if isinstance(b, ast.Name)}
-                if node.name == "FramelessResizableDialog":
-                    continue        # yalnızca yeniden boyutlandırma yardımcısı; alt sınıfları bayrağı kendisi koyar
-                if bases & {"QDialog", "FramelessResizableDialog"}:
+                if bases & {"QDialog"}:
                     body = ast.get_source_segment(text, node) or ""
                     if "FramelessWindowHint" not in body and not any(
                             isinstance(n, ast.Name) and n.id == "FramelessWindowHint" for n in ast.walk(node)):
-                        # FramelessResizableDialog alt sınıfları (kısayol/genişletme) ana sınıftan alır; QDialog'dan doğrudan türeyenler denetlenir
+                        # FramelessResizableDialog (kısayol/genişletme) artık ChromeDialog'dan türer; QDialog'dan doğrudan türeyenler denetlenir
                         offenders.append(f"{path.name}:{node.name}")
         # Doğrudan QDialog'dan türeyen ve Frameless bayrağını kendi gövdesinde koymayan sınıf listesi (bayrağı __init__'te
         # koyanlar zaten elenmiştir); kalan her sınıf ChromeDialog / _ChromeDialog / FramelessResizableDialog gibi bir
         # çerçeve tabanından türemeli.
         self.assertEqual(offenders, [], offenders)
+        # 6 Aralık 2026 tutarlılık planı C4: Ayarlar, Kısayol, Genişletme ve İçe/Dışa Aktar pencereleri ortak çerçevede
+        from src.gui import main_window as mw
+        from src.gui.chrome_dialog import ChromeDialog
+
+        for cls in (mw.SettingsDialog, mw.HotkeyDialog, mw.ExpansionDialog, mw.ImportExportDialog,
+                    mw.FramelessResizableDialog):
+            self.assertTrue(issubclass(cls, ChromeDialog), cls.__name__)
 
     def test_update_dialog_no_longer_derives_from_the_native_qdialog(self):
         from PyQt6.QtWidgets import QDialog

@@ -19,6 +19,7 @@ from PyQt6.QtGui import QIcon, QImage, QPixmap, QPainter, QColor, QPen, QBrush, 
 # simge üreticileri renk verilmezse bunu kullanır (sabit gök mavisi yok).
 _ACTIVE_ACCENT = "#00ACC1"
 _ACTIVE_ACCENT_BASE = "#00ACC1"   # vurgunun kendisi (düğme/odak çizgisi); `_ACTIVE_ACCENT` ise metin/simge tonu
+_ACTIVE_ACCENT_KEY = "cyan"       # seçili vurgunun anahtarı (`ThemeManager.set_theme` günceller)
 
 
 def accent_hex() -> str:
@@ -586,6 +587,35 @@ def get_chevron_down_icon_path(color_hex: str = "#757575") -> str:
     img.save(path)
     return path.replace('\\', '/')
 
+def combo_arrow_qss(selector: str, color: str) -> str:
+    """`selector` açılır kutusunun ok bölümü (ortak chevron): özel kutulardaki (message_box girdi kutusu) açılır ok da
+    uygulamanın temasındaki okla aynı çizilir. `message_box.configure(combo_arrow_provider=...)` ile bağlanır."""
+    return f"""
+        {selector}::drop-down {{
+            subcontrol-origin: padding; subcontrol-position: center right;
+            width: 28px; border: none; background: transparent;
+        }}
+        {selector}::down-arrow {{ image: url("{get_chevron_down_icon_path(color)}"); width: 12px; height: 12px; }}
+    """
+
+
+def apply_app_font(app) -> None:
+    """Uygulama yazı tipi ipucu ayarı (MediaCompressor ile aynı): Segoe UI 10 pt, dikey hinting, kenar yumuşatma.
+    Küçük puntolarda harf gövdeleri piksel ızgarasına oturur, yatay aralıklar bozulmaz. Uygulama açılışında bir kez."""
+    from PyQt6.QtGui import QFont
+
+    font = QFont("Segoe UI", 10)
+    font.setHintingPreference(QFont.HintingPreference.PreferVerticalHinting)
+    font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+    app.setFont(font)
+
+
+def readable_accent_text(dark: bool, accent_key: str | None = None) -> str:
+    """Seçili vurgunun zeminde okunan metin tonu (koyuda parlak ton, açıkta derin ton): "yeni sürüm" satırı gibi
+    vurgu renkli yazılar için (`update_check_ui.configure(accent_text_provider=...)`)."""
+    return _build_palette(bool(dark), accent_key or _ACTIVE_ACCENT_KEY)["accent_text"]
+
+
 # ─────────────────────────────────────────────
 # Vurgu Renkleri Paleti
 # ─────────────────────────────────────────────
@@ -726,20 +756,21 @@ LIGHT_BASE = {
 }
 
 DARK_BASE = {
-    # Nötr gri tonlar (TransferTCP/Lumina/MediaCompressor ile aynı aile); eski lacivert tonlar kaldırıldı.
-    "base":             "#161616",
-    "raised":           "#262626",
+    # Nötr gri tonlar; MediaCompressor `DARK` ile aynı: zemin #1a1a1a, başlık çubuğu (raised) #2a2a2a, yazı #e8e8e8,
+    # soluk yazı #9e9e9e, kapatma/tehlike kırmızısı #d32f2f (tek kırmızı: pencere ✕, kutuların ✕'i, tehlike düğmesi).
+    "base":             "#1a1a1a",
+    "raised":           "#2a2a2a",
     "sunken":           "#121212",
     "surface":          "#1e1e1e",
     "surface2":         "#262626",
     "surface_active":   "#303030",
     "border":           "#2e2e2e",
     "border_strong":    "#454545",
-    "text":             "#f5f5f5",
+    "text":             "#e8e8e8",
     "text_secondary":   "#d2d2d2",
-    "text_muted":       "#9c9c9c",
-    "danger":           "#ef4444",
-    "danger_hover":     "#dc2626",
+    "text_muted":       "#9e9e9e",
+    "danger":           "#d32f2f",
+    "danger_hover":     "#b71c1c",
     "danger_soft":      "#3a1818",
     "danger_text":      "#f87171",
     "success":          "#22c55e",
@@ -808,7 +839,7 @@ def _build_qss(p: dict) -> str:
 
         /* ── Custom Title Bar ── */
         QFrame#title_bar {{
-            background-color: {p['surface']};
+            background-color: {p['raised']};
             border: none;
             border-bottom: 1px solid {p['border']};
             border-top-left-radius: 10px;
@@ -822,7 +853,6 @@ def _build_qss(p: dict) -> str:
             font-size: 9.5pt;
             font-weight: 600;
             background: transparent;
-            padding-left: 4px;
         }}
 
         QLabel#title_badge {{
@@ -834,20 +864,18 @@ def _build_qss(p: dict) -> str:
             padding: 2px 7px;
         }}
 
-        /* ── Pencere Kontrol Butonları ── */
+        /* ── Pencere Kontrol Butonları: dört uygulamada 34x28, 16 px çizim glif, 6 px köşe (Lumina ölçüsü) ── */
         QPushButton#window_control_btn {{
             background-color: transparent;
             border: none;
             border-radius: 6px;
-            font-size: 12pt;
-            font-weight: 400;
             color: {p['text_muted']};
             padding: 0px;
-            margin: 3px 1px;
+            margin: 4px 1px;
             min-width: 34px;
-            min-height: 30px;
+            min-height: 28px;
             max-width: 34px;
-            max-height: 30px;
+            max-height: 28px;
         }}
         QPushButton#window_control_btn:hover {{
             background-color: {p['surface2']};
@@ -861,22 +889,20 @@ def _build_qss(p: dict) -> str:
             background-color: transparent;
             border: none;
             border-radius: 6px;
-            font-size: 14pt;
-            font-weight: 400;
             color: {p['text_muted']};
             padding: 0px;
-            margin: 3px 6px 3px 1px;
+            margin: 4px 1px;
             min-width: 34px;
-            min-height: 30px;
+            min-height: 28px;
             max-width: 34px;
-            max-height: 30px;
+            max-height: 28px;
         }}
         QPushButton#window_close_btn:hover {{
-            background-color: #ef4444;
+            background-color: {p['danger']};
             color: #ffffff;
         }}
         QPushButton#window_close_btn:pressed {{
-            background-color: #dc2626;
+            background-color: {p['danger_hover']};
             color: #ffffff;
         }}
 
@@ -1377,9 +1403,10 @@ def _build_qss(p: dict) -> str:
             background-color: transparent;
             border: none;
         }}
+        /* boş liste başlığı: MediaCompressor kuyruğundaki gibi gövde + 3 pt, kalın, soluk yazı renginde */
         QLabel#empty_title {{
-            color: {p['text']};
-            font-size: 12pt;
+            color: {p['text_muted']};
+            font-size: 13pt;
             font-weight: 700;
         }}
 
@@ -1555,21 +1582,19 @@ def _build_qss(p: dict) -> str:
             border-radius: 12px;
         }}
 
-        /* ── Menüler (QMenu) ── */
+        /* ── Menüler (QMenu): MediaCompressor ile aynı ölçü (10 px köşe, 6 px iç boşluk, satır 8/28/8/16, 6 px köşe) ── */
         QMenu {{
-            background-color: {p['surface']};
+            background-color: {p['raised']};
             border: 1px solid {p['border']};
-            border-radius: 12px;
+            border-radius: 10px;
             padding: 6px;
             icon-size: 18px;
         }}
         QMenu::item {{
-            padding: 7px 32px 7px 8px;
-            border-radius: 7px;
+            padding: 8px 28px 8px 16px;
+            border-radius: 6px;
             color: {p['text']};
             background-color: transparent;
-            font-size: 9.5pt;
-            min-height: 22px;
         }}
         QMenu::icon {{
             padding-left: 6px;
@@ -1666,14 +1691,13 @@ def _build_qss(p: dict) -> str:
             border-radius: 7px;
         }}
 
-        /* ── Tooltip ── */
+        /* ── Tooltip: MediaCompressor ile aynı (raised zemin, 1 px kenar, 8 px köşe, 6/10 iç boşluk, gövde yazı boyu) ── */
         QToolTip {{
-            background-color: {p['surface']};
+            background-color: {p['raised']};
             color: {p['text']};
             border: 1px solid {p['border']};
-            border-radius: 7px;
+            border-radius: 8px;
             padding: 6px 10px;
-            font-size: 8.5pt;
         }}
     """
 
@@ -1704,8 +1728,9 @@ class ThemeManager(QObject):
             self.current_accent = accent_key
 
         palette = _build_palette(self.current_theme == "dark", self.current_accent)
-        global _ACTIVE_ACCENT, _ACTIVE_ACCENT_BASE
+        global _ACTIVE_ACCENT, _ACTIVE_ACCENT_BASE, _ACTIVE_ACCENT_KEY
         _ACTIVE_ACCENT = palette["accent_text"]
+        _ACTIVE_ACCENT_KEY = self.current_accent
         _ACTIVE_ACCENT_BASE = palette["accent"]
         qss = _build_qss(palette)
         self.app.setStyleSheet(qss)

@@ -15,6 +15,8 @@ if os.name == "nt":  # Ekransız Qt, Windows'ta yazı tiplerini kendi bulamaz: h
 # Testlerin günlük satırları kullanıcının gerçek günlüğüne (%LOCALAPPDATA%\FlexiKey\logs) değil geçici klasöre gider
 os.environ.setdefault("FLEXIKEY_LOG_DIR", tempfile.mkdtemp(prefix="flexikey-test-logs-"))
 
+import _registry_guard  # noqa: E402,F401  (hiçbir test gerçek kayıt defterine yazamaz)
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))

@@ -308,8 +308,8 @@ class SettingsDialogTests(_Base):
     def test_title_bars_are_38_px(self):
         with tempfile.TemporaryDirectory() as raw, mock.patch.object(startup, "is_enabled", return_value=False):
             dialog, _ = self._dialog(pathlib.Path(raw), "dark")
-            heights = {frame.height() for frame in dialog.findChildren(QWidget) if frame.objectName() == "title_bar"}
-            self.assertEqual(heights, {38})
+            heights = {frame.height() for frame in dialog.findChildren(QWidget) if frame.objectName() == "mb_title"}
+            self.assertEqual(heights, {38}, "Ayarlar da ortak ChromeDialog başlık çubuğunu kullanır")
 
     def test_startup_failure_uses_the_custom_message_box(self):
         seen = []
@@ -402,7 +402,9 @@ class MainWindowTests(_Base):
             self.assertIn("macik.com.tr", text)
             self.assertIn(accent, text, "bağlantı rengi temanın vurgusundan")
             self.assertNotIn("#2f7de1", text)
-        self.assertEqual(shown[0][0], "FlexiKey Hakkında")
+        self.assertEqual(shown[0][0], "Hakkında")
+        self.assertIn("MIT Lisansı", shown[0][1])
+        self.assertNotIn("©", shown[0][1])
         self.assertEqual(shown[1][0], "Kullanım Kılavuzu")
         self.assertIn("Sürüm", shown[0][1])
         self.assertNotIn("Güncel", shown[0][1])
@@ -437,7 +439,10 @@ class MainWindowTests(_Base):
         bar = [w for w in self.window.findChildren(QWidget) if w.objectName() == "title_bar"][0]
         self.assertEqual(bar.height(), 38)
         # Büyüt/geri yükle düğmesi metin glifi değil, durumu izleyen vektör glif (bkz. test_window_glyphs)
-        self.assertEqual((self.window.maximize_btn.text(), self.window.close_btn.text()), ("", "×"))
+        self.assertEqual((self.window.minimize_btn.text(), self.window.maximize_btn.text(),
+                          self.window.close_btn.text()), ("", "", ""), "üçü de metin değil, çizilmiş glif")
+        self.assertEqual((self.window.minimize_btn.glyph(), self.window.close_btn.glyph()), ("minimize", "close"))
+        self.assertEqual(self.window.minimize_btn.toolTip(), "Küçült")
         self.assertEqual(self.window.maximize_btn.glyph(), "maximize")
         self.window.toggle_maximize()
         self.assertEqual(self.window.maximize_btn.glyph(), "restore")
@@ -579,15 +584,23 @@ class CardMenuTests(_Base):
         self.assertTrue(rows[0]["enabled"], "seçili kart değil, menüsü açılan kart değişir")
         self.assertEqual(self.toasts[-1], "Kısayol 'Ctrl + Alt + 8' aktif edildi.")
 
-    def test_delete_goes_through_the_existing_confirmation(self):
+    def test_delete_removes_at_once_without_a_question_and_undo_brings_it_back(self):
+        """Öge silme Evet/Hayır sormaz (6 Aralık 2026 tutarlılık planı B3): hemen silinir, "Geri Al" geri getirir."""
         asked = []
         MessageBox.set_test_hook(lambda box: (asked.append(box.text()), MessageBox.StandardButton.No)[1])
-        self._action(self._menu("exp", 0), "Sil").trigger()
-        self.assertEqual(asked, [locales.t("confirm_delete_expansion", "tr")])
-        self.assertEqual(len(self.settings.load_settings()["expansions"]), 3, "Hayır: silinmez")
-        MessageBox.set_test_hook(lambda box: MessageBox.StandardButton.Yes)
-        self._action(self._menu("exp", 0), "Sil").trigger()
+        before = [e["trigger"] for e in self.settings.load_settings()["expansions"]]
+        toasts = []
+        with mock.patch.object(mw, "_feedback", lambda *args: toasts.append(args)):
+            self._action(self._menu("exp", 0), "Sil").trigger()
+        self.assertEqual(asked, [], "silme için soru kutusu açılmaz")
         self.assertEqual([e["trigger"] for e in self.settings.load_settings()["expansions"]], [";imza", ";pw"])
+        self.assertEqual(len(toasts), 1)
+        self.assertEqual(toasts[0][3], "Geri Al", "bildirimde Geri Al düğmesi")
+        toasts[0][4]()
+        self.assertEqual([e["trigger"] for e in self.settings.load_settings()["expansions"]], before)
+        for lang in ("tr", "en"):
+            for key in ("confirm_delete", "confirm_delete_hotkey", "confirm_delete_expansion"):
+                self.assertNotIn(key, locales.LOCALES[lang], "ölü soru metni kalmaz")
 
     def test_edit_opens_the_same_editor_as_double_click(self):
         seen = []
@@ -804,9 +817,11 @@ class TraySkeletonTests(_Base):
         return [("-" if a.isSeparator() else a.text()) for a in self.tray.menu.actions() if a.isVisible()]
 
     def test_skeleton_order(self):
-        self.assertEqual(self.visible(), ["Göster", "Ayarlar", "Tema", "Dil", "-", "Hızlı İşlemler", "-", "Çıkış"])
+        # ayırıcı çizgi yok (6 Aralık 2026 tutarlılık planı D8)
+        self.assertEqual(self.visible(), ["Göster", "Ayarlar", "Tema", "Dil", "Hızlı İşlemler", "Çıkış"])
         self.tray.set_update_available("1.2.3")
-        self.assertEqual(self.visible()[:3], ["Güncelle · v1.2.3", "-", "Göster"])
+        self.assertEqual(self.visible()[:2], ["Güncelle · v1.2.3", "Göster"])
+        self.assertNotIn("-", self.visible())
 
     def test_submenus_hold_system_dark_light_and_auto_tr_us(self):
         self.assertEqual([a.text() for a in self.tray.theme_menu.actions()], ["Sistem", "Koyu", "Açık"])
@@ -838,6 +853,21 @@ class TraySkeletonTests(_Base):
         self.tray.toggle_window()
         self.assertFalse(self.window.isVisible())
         self.assertEqual(self.tray.show_action.text(), "Göster")
+
+    def test_a_minimized_window_counts_as_hidden(self):
+        """Simge durumundaki pencere "görünür" sayılmaz (plan A4): etiket "Göster", tık pencereyi geri getirir."""
+        from src.gui.tray_manager import window_shown
+
+        self.window.show()
+        self.assertTrue(window_shown(self.window))
+        self.window.showMinimized()
+        self.assertTrue(self.window.isVisible() and self.window.isMinimized())
+        self.assertFalse(window_shown(self.window))
+        self.tray.menu.aboutToShow.emit()
+        self.assertEqual(self.tray.show_action.text(), "Göster")
+        self.tray.toggle_window()
+        self.assertTrue(self.window.isVisible(), "simge durumundaki pencere gizlenmez, geri getirilir")
+        self.assertFalse(self.window.isMinimized())
 
     def test_icons_follow_the_accent(self):
         manager = ThemeManager(self.qapp)
@@ -1061,6 +1091,114 @@ class SharedLookTests(_Base):
 # ---------------------------------------------------------------------------------------------------------------
 # Metin kuralları
 # ---------------------------------------------------------------------------------------------------------------
+class SharedLookWindowChromeTests(_Base):
+    """6 Aralık 2026 tutarlılık planı (C3, C5, C7, C9): pencere düğmeleri 34x28, 16 px ÇİZİLMİŞ glif, köşe 6; diyalog
+    kapat düğmesi de 34x28; koyu palet MediaCompressor'ınki; tek kapat kırmızısı; menü/ipucu tek ölçü; vurgu noktası 28."""
+
+    def test_window_buttons_are_34x28_with_16_px_drawn_glyphs_and_radius_6(self):
+        from src.gui import window_glyphs as wg
+
+        self.assertEqual((wg.BUTTON_SIZE, wg.BUTTON_RADIUS, wg.GLYPH_BOX), ((34, 28), 6, 16.0))
+        for glyph in (wg.MINIMIZE, wg.MAXIMIZE, wg.RESTORE, wg.CLOSE):
+            button = wg.TitleGlyphButton(glyph, lambda: "#ffffff")
+            self.addCleanup(button.deleteLater)
+            self.assertEqual((button.text(), button.glyph()), ("", glyph), "metin değil, çizim")
+        from src.utils.theme_manager import _build_palette, _build_qss
+
+        for dark in (True, False):
+            p = _build_palette(dark, "cyan")
+            qss = _build_qss(p)
+            for name in ("window_control_btn", "window_close_btn"):
+                rule = re.search(r"QPushButton#%s\s*\{([^}]*)\}" % name, qss).group(1)
+                self.assertIn("border-radius: 6px", rule, name)
+                self.assertIn("min-width: 34px", rule, name)
+                self.assertIn("min-height: 28px", rule, name)
+                self.assertNotIn("font-size", rule, "glif çizilir, yazı boyu yok")
+
+    def test_dialog_buttons_match_the_main_window(self):
+        from src.gui.chrome_dialog import ChromeDialog
+
+        dialog = ChromeDialog(None, resizable=True)
+        self.addCleanup(dialog.deleteLater)
+        bar = dialog.findChildren(QWidget, "mb_title")[0]
+        self.assertEqual((bar.close_btn.width(), bar.close_btn.height()), (34, 28))
+        self.assertEqual((dialog._cd_max.width(), dialog._cd_max.height()), (34, 28))
+
+    def test_dark_palette_is_media_compressors(self):
+        self.assertEqual((DARK_BASE["base"], DARK_BASE["raised"], DARK_BASE["text"], DARK_BASE["text_muted"]),
+                         ("#1a1a1a", "#2a2a2a", "#e8e8e8", "#9e9e9e"))
+        from src.utils.theme_manager import _build_palette, _build_qss
+
+        p = _build_palette(True, "cyan")
+        bar = re.search(r"#title_bar\s*\{([^}]*)\}", _build_qss(p)).group(1)
+        self.assertIn("#2a2a2a", bar, "başlık çubuğu zemini")
+
+    def test_there_is_one_close_red(self):
+        from src.utils.theme_manager import _build_palette, _build_qss
+
+        for dark in (True, False):
+            p = _build_palette(dark, "cyan")
+            if dark:
+                self.assertEqual((p["danger"], p["danger_hover"]), ("#d32f2f", "#b71c1c"))
+            qss = _build_qss(p)
+            hover = re.search(r"QPushButton#window_close_btn:hover\s*\{([^}]*)\}", qss).group(1)
+            self.assertIn(p["danger"], hover)
+            self.assertNotIn("#e81123", qss.lower())
+            self.assertNotIn("#c42b1c", qss.lower())
+
+    def test_menu_and_tooltip_use_the_shared_spec(self):
+        from src.utils.theme_manager import _build_palette, _build_qss
+
+        for dark in (True, False):
+            p = _build_palette(dark, "cyan")
+            qss = _build_qss(p)
+            menu = re.search(r"QMenu\s*\{([^}]*)\}", qss).group(1)
+            item = re.search(r"QMenu::item\s*\{([^}]*)\}", qss).group(1)
+            tip = re.search(r"QToolTip\s*\{([^}]*)\}", qss).group(1)
+            self.assertIn("border-radius: 10px", menu)
+            self.assertIn(p["raised"], menu)
+            self.assertIn("padding: 8px 28px 8px 16px", item)
+            self.assertIn("border-radius: 6px", item)
+            self.assertIn("border-radius: 8px", tip)
+            self.assertIn(p["raised"], tip)
+
+    def test_app_font_uses_the_shared_hinting(self):
+        from PyQt6.QtGui import QFont
+
+        from src.utils.theme_manager import apply_app_font
+
+        fake = mock.Mock()
+        apply_app_font(fake)
+        font = fake.setFont.call_args.args[0]
+        self.assertEqual((font.family(), font.pointSize()), ("Segoe UI", 10))
+        self.assertEqual(font.hintingPreference(), QFont.HintingPreference.PreferVerticalHinting)
+        self.assertEqual(font.styleStrategy(), QFont.StyleStrategy.PreferAntialias)
+        source = (ROOT / "src" / "app.py").read_text(encoding="utf-8")
+        self.assertIn("apply_app_font(self.app)", source)
+        self.assertIn("combo_arrow_provider=combo_arrow_qss", source)
+        self.assertIn("update_check_ui.configure(accent_text_provider=", source)
+
+    def test_readable_accent_text_follows_theme_and_accent(self):
+        from src.utils.theme_manager import _build_palette, combo_arrow_qss, readable_accent_text
+
+        for dark in (True, False):
+            for key in ("cyan", "amber"):
+                self.assertEqual(readable_accent_text(dark, key), _build_palette(dark, key)["accent_text"])
+        self.assertNotEqual(readable_accent_text(True, "cyan"), readable_accent_text(False, "cyan"))
+        qss = combo_arrow_qss("QComboBox#x", "#123456")
+        self.assertIn("QComboBox#x::drop-down", qss)
+        self.assertIn("QComboBox#x::down-arrow", qss)
+
+    def test_empty_list_heading_is_the_shared_muted_bold(self):
+        from src.utils.theme_manager import _build_palette, _build_qss
+
+        p = _build_palette(True, "cyan")
+        rule = re.search(r"QLabel#empty_title\s*\{([^}]*)\}", _build_qss(p)).group(1)
+        self.assertIn(p["text_muted"], rule)
+        self.assertIn("font-size: 13pt", rule)
+        self.assertIn("font-weight: 700", rule)
+
+
 class MicrocopyTests(unittest.TestCase):
     def test_no_three_dots_and_no_trailing_colon_on_labels(self):
         for lang, table in locales.LOCALES.items():
@@ -1108,10 +1246,27 @@ class MicrocopyTests(unittest.TestCase):
 class NotificationManagerTests(_Base):
     def test_disabled_setting_blocks_every_notification(self):
         manager = NotificationManager()
+        manager.set_enabled(False)
         manager._notifier = mock.Mock()
         manager.show("a", "b")
         manager.error("x")
+        manager.info("güncellendi", title="Güncelleme Kuruldu")
         manager._notifier.notify.assert_not_called()
+
+    def test_titles_are_the_event_name_in_title_case(self):
+        manager = NotificationManager()
+        manager._notifier = mock.Mock()
+        manager.info("FlexiKey 1.2.3 sürümüne güncellendi.", title=locales.t("notif_update_installed", "tr"))
+        manager.info("x")
+        titles = [call.args[0] for call in manager._notifier.notify.call_args_list]
+        self.assertEqual(titles, ["Güncelleme Kuruldu", locales.t("notif_info")])
+        pairs = {"notif_update_installed": ("Güncelleme Kuruldu", "Update Installed"),
+                 "notif_update_installing": ("Güncelleme Kuruluyor", "Installing Update"),
+                 "notif_update_failed": ("Güncelleme Kurulamadı", "Update Failed"),
+                 "notif_success": ("Başarılı", "Success"), "notif_warning": ("Uyarı", "Warning"),
+                 "notif_error": ("Hata", "Error")}
+        for key, (tr, en) in pairs.items():
+            self.assertEqual((locales.t(key, "tr"), locales.t(key, "en")), (tr, en), key)
 
     def test_enabled_goes_through_the_shared_notifier_and_errors_are_critical(self):
         manager = NotificationManager()
@@ -1123,10 +1278,11 @@ class NotificationManagerTests(_Base):
         self.assertEqual([c.kwargs["critical"] for c in calls], [False, True])
         self.assertEqual(calls[0].args[1], "merhaba")
 
-    def test_default_stays_off_and_winotify_is_gone(self):
+    def test_default_is_on_and_winotify_is_gone(self):
+        """Bildirimler varsayılan AÇIK (6 Aralık 2026 tutarlılık planı B5); kapatan kullanıcının seçimi korunur."""
         from src.utils.settings_manager import DEFAULT_SETTINGS
-        self.assertFalse(NotificationManager().is_enabled())
-        self.assertIs(DEFAULT_SETTINGS["show_notifications"], False)
+        self.assertTrue(NotificationManager().is_enabled())
+        self.assertIs(DEFAULT_SETTINGS["show_notifications"], True)
         source = (ROOT / "src" / "gui" / "notification_manager.py").read_text(encoding="utf-8")
         self.assertNotIn("winotify", source)
 

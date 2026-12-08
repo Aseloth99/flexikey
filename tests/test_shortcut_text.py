@@ -1,5 +1,6 @@
 """Menülerdeki kısayol metni Ctrl+Shift+N biçiminde kalmalı ("Kontrol+Üst Karakter+N" olmamalı)."""
 
+import _registry_guard  # noqa: F401,E402  (testler gerçek kayıt defterine yazamaz)
 import os
 import sys
 import unittest

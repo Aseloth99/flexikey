@@ -1,4 +1,4 @@
-"""Başlık çubuğu pencere düğmesi glifleri: büyüt (tek kare), geri yükle (iki kare) ve güncelleme oku (↑).
+"""Başlık çubuğu pencere düğmesi glifleri: küçült (çizgi), büyüt (tek kare), geri yükle (iki kare), kapat (✕) ve güncelleme oku (↑).
 
 Metin glifleri ("□", "❐") yazı tipine göre farklı boyut ve kalınlıkta çıkıyordu; burada 32'lik ızgarada vektör olarak
 çizilir (Lumina'daki `maximize_icon`/`restore_icon` ile aynı ölçüler) ve doğrudan paintEvent içinde boyandığından %100,
@@ -15,11 +15,15 @@ from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QPushButton, QWidget
 
 GRID = 32.0
-# Glifin düğme içinde kapladığı kare (mantıksal piksel). 19.2 = 32 × 0.6: büyüt karesi 9 px olur (✕ ile aynı genişlik)
-# ve tam sayı bir merkezde kenarları piksel ortasına düşer (%100 ölçekte bulanıklaşmaz).
-GLYPH_BOX = 19.2
+# Glifin düğme içinde kapladığı kare (mantıksal piksel): Lumina'nın pencere düğmeleriyle aynı (34x28 düğme, 16 px çizim
+# simge, 6 px köşe); dört uygulamada ortak ölçü.
+GLYPH_BOX = 16.0
+BUTTON_SIZE = (34, 28)
+BUTTON_RADIUS = 6
 
+MINIMIZE = "minimize"
 MAXIMIZE = "maximize"
+CLOSE = "close"
 RESTORE = "restore"
 UPDATE = "update"
 
@@ -33,6 +37,19 @@ def _pen(color: QColor, width: float) -> QPen:
     pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     return pen
+
+
+def draw_minimize(painter: QPainter, color: QColor) -> None:
+    """Küçült: yatay çizgi (9, 16.5)→(23, 16.5) (Lumina `minimize_icon` ile aynı)."""
+    painter.setPen(_pen(color, 2.0))
+    painter.drawLine(QPointF(9, 16.5), QPointF(23, 16.5))
+
+
+def draw_close(painter: QPainter, color: QColor) -> None:
+    """Kapat: çapraz (10, 10)→(22, 22) ve (22, 10)→(10, 22) (Lumina `close_glyph_icon` ile aynı)."""
+    painter.setPen(_pen(color, 2.05))
+    painter.drawLine(QPointF(10, 10), QPointF(22, 22))
+    painter.drawLine(QPointF(22, 10), QPointF(10, 22))
 
 
 def draw_maximize(painter: QPainter, color: QColor) -> None:
@@ -71,7 +88,7 @@ def draw_update_arrow(painter: QPainter, color: QColor) -> None:
     painter.drawPath(head)
 
 
-_DRAW = {MAXIMIZE: draw_maximize, RESTORE: draw_restore, UPDATE: draw_update_arrow}
+_DRAW = {MINIMIZE: draw_minimize, MAXIMIZE: draw_maximize, RESTORE: draw_restore, CLOSE: draw_close, UPDATE: draw_update_arrow}
 
 
 def _luminance(color: QColor) -> float:
@@ -89,10 +106,10 @@ def contrast_ratio(a: str | QColor, b: str | QColor) -> float:
 
 
 def readable_accent(pal: dict, minimum: float = 3.0) -> QColor:
-    """Başlık zemininde (`surface`) okunan vurgu rengi: önce vurgunun metin tonu (`accent_text`); koyu çivit, açık
+    """Başlık zemininde (`raised`) okunan vurgu rengi: önce vurgunun metin tonu (`accent_text`); koyu çivit, açık
     sarı/turuncu gibi zeminle yetersiz karşıtlıktaki vurgularda koyuda parlak ton (`accent_hi`), açıkta koyulaştırılmış
     ton kullanılır (simge karşıtlığı en az 3:1)."""
-    background = QColor(pal["surface"])
+    background = QColor(pal.get("raised") or pal["surface"])
     color = QColor(pal["accent_text"])
     if contrast_ratio(color, background) >= minimum:
         return color
@@ -121,17 +138,18 @@ def paint_glyph(painter: QPainter, area: QRectF, glyph: str, color: QColor, box:
 
 class TitleGlyphButton(QPushButton):
     """Ana pencere başlığındaki metinsiz pencere düğmesi: zemin/üzerine gelme görünümü temanın QSS'inden
-    (`window_control_btn`), glif vektör olarak çizilir. `ink(hot)` o anki rengi verir (hot: üzerinde/basılı)."""
+    (`window_control_btn`; kapat düğmesinde `window_close_btn`), glif vektör olarak çizilir. `ink(hot)` o anki rengi
+    verir (hot: üzerinde/basılı)."""
 
-    # Komşu "−" ve "×" metin glifleri yazı tipi ölçüsü yüzünden düğme zemininin ~2 px altında durur; vektör glif 1 px
-    # aşağı alınarak satırda onlarla (ve 38 px başlığın ortasıyla) hizalanır, merkez tam sayı kalır (keskinlik).
-    OPTICAL_DY = 1.0
+    # Bütün pencere düğmeleri (küçült, büyüt, kapat, güncelle) vektör çizildiğinden optik kaydırma gerekmez.
+    OPTICAL_DY = 0.0
 
-    def __init__(self, glyph: str, ink: Callable[[bool], str | QColor], parent: QWidget | None = None):
+    def __init__(self, glyph: str, ink: Callable[[bool], str | QColor], parent: QWidget | None = None,
+                 object_name: str = "window_control_btn"):
         super().__init__("", parent)
         self._glyph = glyph
         self._ink = ink
-        self.setObjectName("window_control_btn")
+        self.setObjectName(object_name)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def glyph(self) -> str:
@@ -153,6 +171,7 @@ class TitleGlyphButton(QPushButton):
 
 
 __all__ = [
-    "GLYPH_BOX", "GRID", "MAXIMIZE", "RESTORE", "UPDATE", "TitleGlyphButton", "contrast_ratio", "draw_maximize",
-    "draw_restore", "draw_update_arrow", "paint_glyph", "readable_accent",
+    "BUTTON_RADIUS", "BUTTON_SIZE", "CLOSE", "GLYPH_BOX", "GRID", "MAXIMIZE", "MINIMIZE", "RESTORE", "UPDATE",
+    "TitleGlyphButton", "contrast_ratio", "draw_close", "draw_maximize", "draw_minimize", "draw_restore",
+    "draw_update_arrow", "paint_glyph", "readable_accent",
 ]

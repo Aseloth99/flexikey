@@ -88,13 +88,14 @@ class GlyphDrawingTests(unittest.TestCase):
         self.assertEqual(_ink(image, 10, 22), 0)
 
     def test_update_arrow_accent_reads_on_both_title_bars(self):
-        # Başlık zemini `surface`; ↑ her vurgu ve temada en az 3:1 karşıtlıkta, okunabildiği yerde vurgunun kendi tonu
+        # Başlık zemini `raised` (MediaCompressor ile aynı); ↑ her vurgu ve temada en az 3:1 karşıtlıkta, okunabildiği
+        # yerde vurgunun kendi tonu
         for is_dark in (True, False):
             for accent in ORDERED_ACCENT_KEYS:
                 pal = _build_palette(is_dark, accent)
                 ink = wg.readable_accent(pal).name()
-                self.assertGreaterEqual(_contrast(ink, pal["surface"]), 3.0, (is_dark, accent, ink))
-                if _contrast(pal["accent_text"], pal["surface"]) >= 3.0:
+                self.assertGreaterEqual(_contrast(ink, pal["raised"]), 3.0, (is_dark, accent, ink))
+                if _contrast(pal["accent_text"], pal["raised"]) >= 3.0:
                     self.assertEqual(ink, QColor(pal["accent_text"]).name(), (is_dark, accent))
 
 

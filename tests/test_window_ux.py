@@ -276,7 +276,7 @@ class ToastAndUndoTests(_Window):
         self.window.hotkeys_list.setCurrentRow(1)
         with mock.patch.object(mw.MessageBox, "question", return_value=YES) as ask:
             _key(self.window.hotkeys_list, Qt.Key.Key_Delete)
-        ask.assert_called_once()
+        ask.assert_not_called()     # silme sormaz (tutarlılık planı B3); güvenlik ağı "Geri Al"
         self.assertEqual([h["shortcut"] for h in self.settings.load_settings()["hotkeys"]], ["Ctrl+Alt+1"])
 
     def test_added_item_is_selected_and_flashed(self):

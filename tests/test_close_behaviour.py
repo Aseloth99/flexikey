@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import _registry_guard  # noqa: F401,E402  (testler gerçek kayıt defterine yazamaz)
+
 import os
 import pathlib
 import sys
@@ -30,7 +32,7 @@ class CloseBehaviourTest(unittest.TestCase):
             lang="tr",
             _clear_resize_cursor=lambda: None,
             hide=lambda: calls.__setitem__("hidden", calls["hidden"] + 1),
-            notification_manager=types.SimpleNamespace(info=lambda *_: calls.__setitem__("info", calls["info"] + 1)),
+            notification_manager=types.SimpleNamespace(info=lambda *_, **__: calls.__setitem__("info", calls["info"] + 1)),
         )
         return fake, calls
 

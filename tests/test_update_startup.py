@@ -46,9 +46,36 @@ class WindowStateTests(unittest.TestCase):
             window.hide.assert_called_once()
             window.show.assert_not_called()
 
-    def test_plain_start_follows_the_setting(self):
-        self.start([], True).hide.assert_called_once()
-        self.start([], False).show.assert_called_once()
+    def test_plain_start_always_shows_the_window(self):
+        """6 Aralık 2026 tutarlılık planı B1: "Tepside Simge Durumunda Başlat" yalnızca `--minimized` ile (oturum
+        açılışındaki otomatik başlatma) gizler; uygulamayı elle açan kullanıcı pencereyi görür."""
+        for setting in (True, False):
+            window = self.start([], setting)
+            window.show.assert_called_once()
+            window.hide.assert_not_called()
+
+    def test_minimized_flag_alone_hides_the_window(self):
+        for setting in (True, False):
+            window = self.start(["--minimized"], setting)
+            window.hide.assert_called_once()
+            window.show.assert_not_called()
+
+    def test_first_run_shows_the_window_even_with_the_flag(self):
+        app = make_app()
+        app._first_run = True
+        app.settings_manager.load_settings.return_value = {"theme": "dark", "accent": "blue", "start_minimized": True}
+        app.theme_manager = mock.Mock()
+        with mock.patch.object(sys, "argv", ["FlexiKey.exe", "--minimized"]):
+            app.load_settings()
+        app.main_window.show.assert_called_once()
+        app.main_window.hide.assert_not_called()
+
+    def test_should_start_hidden_table(self):
+        hidden = app_module.FlexiKeyApp.should_start_hidden
+        self.assertFalse(hidden(["FlexiKey.exe"]))
+        self.assertTrue(hidden(["FlexiKey.exe", "--minimized"]))
+        self.assertFalse(hidden(["FlexiKey.exe", "--minimized"], first_run=True))
+        self.assertFalse(hidden(["FlexiKey.exe", "--minimized", "--show-window"]))
 
 
 class AnnounceUpdatedTests(unittest.TestCase):
@@ -59,18 +86,34 @@ class AnnounceUpdatedTests(unittest.TestCase):
 
     def announce(self, old, lang="tr"):
         app = make_app(lang=lang)
+        app.notification_manager = mock.Mock()
         app._updated_from = old
         app._announce_updated()
-        return app.tray_manager.tray_icon.showMessage
+        return app.notification_manager.info
 
     def test_balloon_names_the_new_version_in_both_languages(self):
         from src.utils.updater import UpdateChecker
         version = UpdateChecker.CURRENT_VERSION
         show = self.announce("0.9.0", "tr")
         show.assert_called_once()
-        self.assertEqual(show.call_args.args[1], f"FlexiKey v{version} sürümüne güncellendi.")
+        self.assertEqual(show.call_args.args[0], f"FlexiKey v{version} sürümüne güncellendi.")
+        self.assertEqual(show.call_args.kwargs["title"], "Güncelleme Kuruldu", "başlık = olayın adı")
         show = self.announce("0.9.0", "en")
-        self.assertEqual(show.call_args.args[1], f"FlexiKey was updated to v{version}.")
+        self.assertEqual(show.call_args.args[0], f"FlexiKey was updated to v{version}.")
+        self.assertEqual(show.call_args.kwargs["title"], "Update Installed")
+
+    def test_balloon_obeys_the_notification_setting(self):
+        """6 Aralık 2026 tutarlılık planı B5: "güncellendi" balonu "Masaüstü Bildirimlerini Göster" ayarına uyar."""
+        from src.gui.notification_manager import NotificationManager
+
+        for enabled, expected in ((True, 1), (False, 0)):
+            app = make_app()
+            app.notification_manager = NotificationManager()
+            app.notification_manager.set_enabled(enabled)
+            app.notification_manager._notifier = mock.Mock()
+            app._updated_from = "0.9.0"
+            app._announce_updated()
+            self.assertEqual(app.notification_manager._notifier.notify.call_count, expected, enabled)
 
     def test_no_balloon_without_the_updated_flag_or_for_the_same_version(self):
         from src.utils.updater import UpdateChecker

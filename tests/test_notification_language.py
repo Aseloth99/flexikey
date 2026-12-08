@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import _registry_guard  # noqa: F401,E402  (testler gerçek kayıt defterine yazamaz)
+
 import ast
 import pathlib
 import re

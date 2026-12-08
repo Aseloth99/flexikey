@@ -1,7 +1,9 @@
-"""Tepsi menüsü: "Güncelle · vX" en üstte (altında ayırıcı), kalın, simgeli; yalnızca güncelleme bekliyorsa görünür;
+"""Tepsi menüsü: "Güncelle · vX" en üstte (ayırıcı çizgi yok), kalın, simgeli; yalnızca güncelleme bekliyorsa görünür;
 menü yeniden kurulsa / dil değişse de durum korunur; tıklayınca güncelleme penceresini açtırır (doğrudan kurmaz)."""
 
 from __future__ import annotations
+
+import _registry_guard  # noqa: F401,E402  (testler gerçek kayıt defterine yazamaz)
 
 import os
 import pathlib
@@ -61,16 +63,15 @@ class TrayUpdateRowTests(unittest.TestCase):
 
     def test_hidden_without_a_pending_update(self):
         self.assertFalse(self.tray.update_action.isVisible())
-        self.assertFalse(self.tray.update_separator.isVisible())
-        self.assertNotEqual(self.visible_texts()[0], "-")
+        self.assertNotIn("-", self.visible_texts(), "tepsi menüsünde ayırıcı yok")
         self.assertEqual(self.visible_texts()[0], "Göster")
 
-    def test_row_is_first_in_the_menu_with_a_separator_below(self):
+    def test_row_is_first_in_the_menu_without_a_separator(self):
         self.tray.set_update_available("1.2.3")
         actions = self.tray.menu.actions()
         self.assertIs(actions[0], self.tray.update_action, "menünün EN ÜSTÜNDE")
-        self.assertTrue(actions[1].isSeparator() and actions[1].isVisible(), "altında ayırıcı")
-        self.assertEqual(self.visible_texts()[:3], ["Güncelle · v1.2.3", "-", "Göster"])
+        self.assertFalse(any(a.isSeparator() for a in actions), "ayırıcı çizgi yok (tutarlılık planı D8)")
+        self.assertEqual(self.visible_texts()[:2], ["Güncelle · v1.2.3", "Göster"])
 
     def test_row_is_bold_and_has_an_icon(self):
         self.tray.set_update_available("1.2.3")
@@ -90,11 +91,11 @@ class TrayUpdateRowTests(unittest.TestCase):
         tray.set_update_available("1.2.3")
         self.assertEqual(tray.update_action.text(), "Update · v1.2.3")
 
-    def test_clearing_hides_row_and_separator_again(self):
+    def test_clearing_hides_the_row_again(self):
         self.tray.set_update_available("1.2.3")
         self.tray.set_update_available("")
         self.assertFalse(self.tray.update_action.isVisible())
-        self.assertFalse(self.tray.update_separator.isVisible())
+        self.assertEqual(self.visible_texts()[0], "Göster")
 
     def test_state_survives_the_menu_being_rebuilt(self):
         """Eski hata: menü yeniden kurulunca satır gizli kalıyordu."""
@@ -103,7 +104,6 @@ class TrayUpdateRowTests(unittest.TestCase):
         self.tray.create_menu()
         self.assertIsNot(self.tray.update_action, old_action)
         self.assertTrue(self.tray.update_action.isVisible())
-        self.assertTrue(self.tray.update_separator.isVisible())
         self.assertEqual(self.tray.update_action.text(), "Güncelle · v1.2.3")
         self.assertIs(self.tray.menu.actions()[0], self.tray.update_action)
         self.assertTrue(self.tray.update_action.font().bold())

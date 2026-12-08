@@ -60,9 +60,9 @@ class IdleStateTests(DialogTestCase):
     def test_shows_version_size_notes_and_two_buttons(self):
         dialog = self.make()
         shown = texts(dialog)
-        self.assertIn("FlexiKey Sürüm 1.2.3 Mevcut!", shown)
+        self.assertIn("FlexiKey Sürüm 1.2.3 Mevcut", shown)
         self.assertIn("Mevcut sürüm: 1.0.0 → Yeni sürüm: 1.2.3", shown)
-        self.assertIn("İndirme boyutu: 11.77 MB", shown)
+        self.assertIn("İndirme boyutu: 11.8 MB", shown)
         self.assertEqual(dialog.notes_text.toPlainText().splitlines(), ["Yenilikler:", "- bir"])
         self.assertEqual(texts(dialog, QPushButton), ["Daha Sonra", "Şimdi Güncelle"])
         self.assertEqual(dialog.state, UpdateDialog.IDLE)
@@ -72,7 +72,7 @@ class IdleStateTests(DialogTestCase):
     def test_english_texts(self):
         dialog = self.make(lang="en")
         shown = texts(dialog)
-        self.assertIn("Download size: 11.77 MB", shown)
+        self.assertIn("Download size: 11.8 MB", shown)
         self.assertEqual(texts(dialog, QPushButton), ["Later", "Update Now"])
 
     def test_size_line_is_hidden_when_unknown_or_invalid(self):
@@ -84,7 +84,7 @@ class IdleStateTests(DialogTestCase):
 
     def test_huge_sizes_are_formatted(self):
         dialog = self.make(size=5_000_000_000)
-        self.assertIn("İndirme boyutu: 4.66 GB", texts(dialog))
+        self.assertIn("İndirme boyutu: 4.7 GB", texts(dialog))
 
     def test_html_notes_are_rendered_and_empty_notes_fall_back(self):
         self.assertNotIn("<li>", self.make(notes="<ul><li>madde</li></ul>").notes_text.toPlainText())
@@ -121,7 +121,7 @@ class DownloadStateTests(DialogTestCase):
         dialog.update_btn.click()
         dialog.update_download_progress(5_000_000, 10_000_000, 0.0)
         dialog.progress_bar.finish_animation()
-        self.assertEqual(dialog.progress_label.text(), "4.77 MB / 9.54 MB (50%)")
+        self.assertEqual(dialog.progress_label.text(), "4.8 MB / 9.5 MB (50%)")
         self.assertEqual(dialog.progress_bar.text(), "50%")
 
     def test_progress_shows_bytes_percent_and_speed(self):
@@ -129,12 +129,12 @@ class DownloadStateTests(DialogTestCase):
         dialog.update_btn.click()
         dialog.update_download_progress(5_000_000, 10_000_000, 2.5)
         self.assertEqual(dialog.progress_bar.value(), 50)
-        self.assertEqual(dialog.progress_label.text(), "4.77 MB / 9.54 MB (%50) - 2.50 MB/s")
+        self.assertEqual(dialog.progress_label.text(), "4.8 MB / 9.5 MB (%50) - 2.5 MB/s")
         dialog.progress_bar.finish_animation()
         self.assertEqual(dialog.progress_bar.text(), "%50", "the bar and the line write the percent alike")
         dialog.update_download_progress(1024, 0, 0.0)          # toplam bilinmiyor: belirsiz çubuk
         self.assertEqual(dialog.progress_bar.maximum(), 0)
-        self.assertEqual(dialog.progress_label.text(), "1.00 KB indirildi")
+        self.assertEqual(dialog.progress_label.text(), "1.0 KB indirildi")
         dialog.update_download_progress(5_000_000_000, 5_000_000_000, 1.0)   # 2 GB üstü: taşma yok
         self.assertEqual(dialog.progress_bar.value(), 100)
 
@@ -294,7 +294,7 @@ class OpenFromAppTests(DialogTestCase):
         self.assertTrue(dialog.isVisible())
         raise_.assert_called_once()
         activate.assert_called_once()
-        self.assertIn("İndirme boyutu: 8.58 MB", texts(dialog))
+        self.assertIn("İndirme boyutu: 8.6 MB", texts(dialog))
         app.update_installer.download_update.assert_not_called()     # açmak kurmaz/indirmez
 
     def test_visible_main_window_owns_the_dialog(self):

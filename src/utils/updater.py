@@ -48,30 +48,43 @@ def as_text(value) -> str:
     return value.strip() if isinstance(value, str) else ''
 
 
+def is_local_dev_host(host: Optional[str]) -> bool:
+    """localhost yalnızca geliştirmede (derlenmemiş, kaynaktan çalışan kopya) güvenilir sayılır."""
+    return (host or '').lower() in LOOPBACK_HOSTS and not getattr(sys, 'frozen', False)
+
+
 def validate_download_url(url: str, trusted_host: Optional[str] = None) -> str:
     """Sunucunun gönderdiği indirme adresini doğrular; geçerliyse adresi döndürür.
 
-    Kurallar: yalnızca https (http yalnızca loopback/geliştirme), kullanıcı bilgisi (user:pass@)
-    yok, ana makine dolu; trusted_host (güncelleme API'sinin ana makinesi) verilmişse indirme
-    adresi o makine ya da alt alan adı olmalı (loopback hariç). Aksi halde ValueError.
+    Kurallar (TransferTCP / Lumina `update_policy.validate_update_url` ile aynı): yalnızca https, yalnızca 443
+    (ya da belirtilmemiş) port, kullanıcı bilgisi (user:pass@) yok, ana makine dolu; trusted_host (güncelleme
+    API'sinin ana makinesi) verilmişse indirme adresi o makine ya da alt alan adı olmalı. Loopback (http dahil,
+    her port) yalnızca kaynaktan çalışırken (geliştirme) kabul edilir; derlenmiş uygulamada reddedilir.
+    Aksi halde ValueError.
     """
     if not isinstance(url, str) or not url.strip():
         raise ValueError("İndirme adresi boş")
-    parsed = urllib.parse.urlparse(url.strip())
-    host = (parsed.hostname or '').lower()
+    try:
+        parsed = urllib.parse.urlparse(url.strip())
+        host = (parsed.hostname or '').lower().rstrip('.')
+        scheme = (parsed.scheme or '').lower()
+        port = parsed.port
+    except ValueError:
+        raise ValueError("İndirme adresi geçersiz") from None
     if not host:
         raise ValueError("İndirme adresinde ana makine yok")
     if parsed.username or parsed.password:
         raise ValueError("İndirme adresi kimlik bilgisi içeremez")
-    is_loopback = host in LOOPBACK_HOSTS
-    if parsed.scheme == 'https':
-        pass
-    elif parsed.scheme == 'http' and is_loopback:
-        pass  # yalnızca yerel geliştirme sunucusu
-    else:
-        raise ValueError(f"İndirme adresi https olmalı (gelen: {parsed.scheme or 'yok'})")
-    if trusted_host and not is_loopback:
-        trusted = trusted_host.lower()
+    if is_local_dev_host(host):
+        if scheme not in ('http', 'https'):
+            raise ValueError(f"İndirme adresi https olmalı (gelen: {scheme or 'yok'})")
+        return url.strip()  # yalnızca yerel geliştirme sunucusu
+    if scheme != 'https':
+        raise ValueError(f"İndirme adresi https olmalı (gelen: {scheme or 'yok'})")
+    if port not in (None, 443):
+        raise ValueError(f"İndirme adresi beklenmeyen bir port kullanıyor: {port}")
+    if trusted_host:
+        trusted = trusted_host.lower().rstrip('.')
         if host != trusted and not host.endswith('.' + trusted):
             raise ValueError(f"İndirme ana makinesi güvenilir değil: {host}")
     return url.strip()
@@ -174,7 +187,7 @@ class UpdateChecker(QObject):
     check_failed = pyqtSignal()  # yalnızca manuel kontrol başarısız olursa
     notice_received = pyqtSignal(object)  # remote_notice.Notice (duyuru satırı)
 
-    CURRENT_VERSION = "1.0.14"
+    CURRENT_VERSION = "1.0.15"
     UPDATE_CHECK_URL = "https://macik.com.tr/api/updates/check"
     APP_NAME = "FlexiKey"
     # Açılışta: son denetim bundan eskiyse hemen denetlenir (uzun süre açılmayanlar yeni sürümü hemen görür).
@@ -261,7 +274,7 @@ class UpdateChecker(QObject):
         url = f"{self.UPDATE_CHECK_URL}?{urllib.parse.urlencode(params)}"
 
         parsed_url = urllib.parse.urlparse(url)
-        is_localhost = parsed_url.hostname in ('localhost', '127.0.0.1', '::1')
+        is_localhost = is_local_dev_host(parsed_url.hostname)
         ssl_context = ssl._create_unverified_context() if is_localhost else None
 
         self._worker = _UpdateCheckWorker(url, ssl_context, self)

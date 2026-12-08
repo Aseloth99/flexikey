@@ -12,6 +12,20 @@ from src.utils import platform_utils
 
 _log_handle = None
 
+MAX_CRASH_LOG_BYTES = 1024 * 1024   # açılışta bundan büyükse crash.log -> crash.log.1 (eskisinin yerine), yenisi boş başlar
+
+
+def rotate_crash_log(path: Path, max_bytes: int = MAX_CRASH_LOG_BYTES) -> bool:
+    """crash.log sınırsız büyümesin: `max_bytes`'tan büyükse `crash.log.1` olarak yeniden adlandırılır (varsa eski `.1`
+    silinir). Açılışı asla engellemez: her hata yutulur. Döndürdüyse True."""
+    try:
+        if path.stat().st_size <= max_bytes:
+            return False
+        path.replace(path.with_name(path.name + ".1"))
+        return True
+    except OSError:
+        return False
+
 
 def crash_log_path() -> Path:
     from src.utils.helpers import get_user_log_dir
@@ -30,6 +44,7 @@ def install_crash_log() -> Path:
     path = crash_log_path()
     if _log_handle is not None:
         return path
+    rotate_crash_log(path)
     try:
         _log_handle = path.open("a", encoding="utf-8", errors="replace")
         platform_utils.restrict_file(str(path))

@@ -160,9 +160,9 @@ def format_bytes(size: int) -> str:
     """Format bytes to human readable format"""
     for unit in ['B', 'KB', 'MB', 'GB', 'TB']:
         if size < 1024.0:
-            return f"{size:.2f} {unit}"
+            return f"{size:.0f} {unit}" if unit == 'B' else f"{size:.1f} {unit}"
         size /= 1024.0
-    return f"{size:.2f} PB"
+    return f"{size:.1f} PB"
 
 
 def format_speed(speed_mbps: float) -> str:
@@ -174,14 +174,14 @@ def format_speed(speed_mbps: float) -> str:
         speed_mbps: Speed in MB/s
         
     Returns:
-        Formatted speed string (e.g., "1.23 MB/s" or "512.34 KB/s")
+        Formatted speed string (e.g., "1.2 MB/s" or "512.3 KB/s")
     """
     if speed_mbps >= 1.0:
-        return f"{speed_mbps:.2f} MB/s"
+        return f"{speed_mbps:.1f} MB/s"
     else:
         # Convert to KB/s
         speed_kbps = speed_mbps * 1024.0
-        return f"{speed_kbps:.2f} KB/s"
+        return f"{speed_kbps:.1f} KB/s"
 
 
 def get_log_path() -> str:
@@ -191,7 +191,7 @@ def get_log_path() -> str:
     try:
         platform_utils.ensure_private_dir(log_dir)
     except OSError:
-        log_dir = os.path.join(tempfile.gettempdir(), APP_ID)
+        log_dir = os.path.join(tempfile.gettempdir(), APP_ID, "logs")
         platform_utils.ensure_private_dir(log_dir)
     return os.path.join(log_dir, "flexikey.log")
 
@@ -221,7 +221,7 @@ def get_logger():
 
     log_file = get_log_path()
     formatter = logging.Formatter(
-        "[%(asctime)s] [%(levelname)s] %(message)s",
+        "%(asctime)s - %(levelname)s - %(message)s",   # MediaCompressor ile aynı biçim (düzey DEBUG, 10 MB x 5 dosya)
         datefmt="%Y-%m-%d %H:%M:%S"
     )
     try:
