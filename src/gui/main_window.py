@@ -3964,11 +3964,15 @@ class MainWindow(QMainWindow):
         if hasattr(self, '_lang_actions'):
             self._sync_language_menu()
     
+    # Sonucu zaten ekranda görünen kısayollar: metin yazıldı, adres / dosya / program açıldı. Bunlara her seferinde
+    # balon çıkması gürültüydü (bildirimler varsayılan açık); hatalar ve sonucu görünmeyen komutlar bildirilir.
+    VISIBLE_RESULT_ACTIONS = frozenset({'text', 'open_url', 'open_file', 'run_program'})
+
     def on_action_executed(self, action_type, description):
         self.last_activity = time.monotonic()  # otomatik güncelleme "kullanılmıyor" ölçütü
         if action_type == 'error':
             self.notification_manager.error(description)
-        else:
+        elif action_type not in self.VISIBLE_RESULT_ACTIONS:
             self.notification_manager.info(description, title=t("notif_action_done", self.lang))
     
     def reload_settings(self):
@@ -4307,4 +4311,7 @@ class MainWindow(QMainWindow):
         self._clear_resize_cursor()
         event.ignore()
         self.hide()
-        self.notification_manager.info(t("running_in_tray", self.lang), title=t("notif_in_tray", self.lang))
+        # "Tepside çalışmaya devam ediyor" bir kez söylenir (uygulama açık kaldıkça); her kapatışta balon gürültüydü.
+        if not getattr(self, '_tray_hint_shown', False):
+            self._tray_hint_shown = True
+            self.notification_manager.info(t("running_in_tray", self.lang), title=t("notif_in_tray", self.lang))

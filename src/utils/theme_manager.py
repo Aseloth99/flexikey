@@ -32,6 +32,24 @@ def _mix(color: str, base: str, amount: float) -> str:
     return "#" + "".join(f"{round(cv * amount + bv * (1 - amount)):02x}" for cv, bv in zip(c, b))
 
 
+def toast_colors(is_dark: bool, accent: str) -> dict:
+    """Ortak toast spec'i (MediaCompressor ve TransferTCP ile aynı): TERS renkli kapsül — koyu temada açık
+    (#ececec / #1a1a1a), açık temada koyu (#2b2b2b / #f2f2f2); kenar yazı renginin %14 karışımı, eylem düğmesi vurgunun
+    kapsül zemininde en az 4,5:1 okunan tonu, üzerine gelince %10 karışım. Başarı/hata yalnızca sol şeridi renklendirir
+    (TransferTCP'nin ton renkleri)."""
+    bg, text = ("#ececec", "#1a1a1a") if is_dark else ("#2b2b2b", "#f2f2f2")
+    tones = {"success": "#2E7D32", "error": "#C62828"} if is_dark else {"success": "#81C784", "error": "#FF8A80"}
+    return {
+        "bg": bg,
+        "text": text,
+        "border": _mix(text, bg, 0.14),
+        "hover": _mix(text, bg, 0.10),
+        "pressed": _mix(text, bg, 0.18),
+        "action": _readable(accent, bg),
+        **tones,
+    }
+
+
 def _hex_rgb(color: str) -> tuple[int, int, int]:
     h = color.lstrip("#")
     return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
@@ -797,6 +815,8 @@ def _build_palette(is_dark: bool, accent_key: str) -> dict:
     base["border_focus"] = accent
     base["is_dark"] = is_dark
     base["accent_key"] = accent_key
+    # toast ters renkli: koyu temada açık kapsül -> vurgunun derin tonu, açık temada koyu kapsül -> parlak tonu (TransferTCP gibi)
+    base["toast"] = toast_colors(is_dark, spec["accent2"] if is_dark else spec["hi_dark"])
     return base
 
 
@@ -1419,27 +1439,25 @@ def _build_qss(p: dict) -> str:
             padding: 5px 11px;
         }}
 
-        /* ── Pencere içi bildirim (toast) ── */
+        /* ── Pencere içi bildirim (toast): ortak spec, ters renkli kapsül (toast_colors) ── */
         QFrame#toast {{
-            background-color: {'#2c2c2c' if p['is_dark'] else '#ffffff'};
-            border: 1px solid {p['border_strong']};
-            border-left: 3px solid {p['accent']};
+            background-color: {p['toast']['bg']};
+            border: 1px solid {p['toast']['border']};
             border-radius: 10px;
         }}
         QFrame#toast[kind="success"] {{
-            border-left-color: {p['success']};
+            border-left: 3px solid {p['toast']['success']};
         }}
         QFrame#toast[kind="error"] {{
-            border-left-color: {p['danger']};
+            border-left: 3px solid {p['toast']['error']};
         }}
         QLabel#toast_text {{
-            color: {p['text']};
+            color: {p['toast']['text']};
             background: transparent;
-            font-weight: 600;
         }}
         QPushButton#toast_action {{
             background-color: transparent;
-            color: {p['accent_text']};
+            color: {p['toast']['action']};
             border: none;
             border-radius: 6px;
             padding: 0px 10px;
@@ -1448,10 +1466,10 @@ def _build_qss(p: dict) -> str:
             font-weight: 700;
         }}
         QPushButton#toast_action:hover {{
-            background-color: {p['accent_soft']};
+            background-color: {p['toast']['hover']};
         }}
         QPushButton#toast_action:pressed {{
-            background-color: {p['surface_active']};
+            background-color: {p['toast']['pressed']};
         }}
 
         /* ── Ayarlar kenar çubuğu: dört uygulamada aynı iskelet (Lumina `dialog_stylesheet`). Seçili sekme vurgu

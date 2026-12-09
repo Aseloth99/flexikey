@@ -94,3 +94,27 @@ class ToastTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ToastLookTests(unittest.TestCase):
+    """Ortak toast spec'i (MediaCompressor ve TransferTCP ile aynı): ters renkli kapsül, okunur eylem rengi."""
+
+    def test_the_capsule_is_inverted_like_the_other_apps(self):
+        from src.utils.theme_manager import ACCENTS, _build_palette, _build_qss, _contrast
+
+        for dark, bg, text in ((True, "#ececec", "#1a1a1a"), (False, "#2b2b2b", "#f2f2f2")):
+            for accent in ACCENTS:
+                t = _build_palette(dark, accent)["toast"]
+                self.assertEqual((t["bg"], t["text"]), (bg, text), (dark, accent))
+                self.assertGreaterEqual(_contrast(t["action"], bg), 4.5, (dark, accent))
+                for tone in ("success", "error"):
+                    self.assertGreaterEqual(_contrast(t[tone], bg), 3.0, (dark, accent, tone))
+            p = _build_palette(dark, "cyan")
+            qss = _build_qss(p)
+            frame = qss.split("QFrame#toast {", 1)[1].split("}", 1)[0]
+            self.assertIn(f"background-color: {bg};", frame)
+            self.assertIn("border-radius: 10px;", frame)
+            self.assertNotIn("border-left", frame, "bilgi kutusunda şerit yok; yalnızca başarı/hata")
+            label = qss.split("QLabel#toast_text {", 1)[1].split("}", 1)[0]
+            self.assertIn(f"color: {text};", label)
+            self.assertNotIn("font-weight", label, "yazı normal kalınlıkta (ortak spec)")
