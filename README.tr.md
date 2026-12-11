@@ -89,6 +89,8 @@ gerektirmez. Uygulama içi güncellemelerin dosyayı değiştirebilmesi için ya
 
 Her [GitHub sürümünde](https://github.com/Aseloth99/flexikey/releases/latest) o sürümün etiketindeki kaynaktan derlenmiş bir exe de bulunur. Güncellemelerini resmî sürümle aynı kanaldan alır.
 
+**Katılımsız kurulum:** aynı exe `FlexiKey-Katılımsız.exe` adıyla kaydedilip (adında "Katılımsız" ya da "Katilimsiz" geçmesi yeter) açılınca programı bu kullanıcıya kurar; soru sormaz, yönetici izni istemez: `%LOCALAPPDATA%\Programs\FlexiKey` klasörüne kopyalanır, Başlat menüsü ve masaüstü kısayolu ile Ayarlar > Uygulamalar'da bir kaydı olur, oradan kaldırılabilir (ya da `FlexiKey.exe --kaldir`; sessiz kaldırma için `--sessiz` eklenir). Başka bir adla exe taşınabilir olarak çalışır.
+
 **Kaynaktan.** Windows ve Python 3.12 gerekir (projenin geliştirildiği ve denendiği sürüm).
 
 ```powershell

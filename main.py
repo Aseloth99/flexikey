@@ -11,6 +11,18 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 
+def _tektik():
+    from src.utils import tektik
+    from src.utils.updater import UpdateChecker
+
+    def ui():
+        from src.gui.message_box import MessageBox
+        base = getattr(sys, "_MEIPASS", ROOT)
+        return tektik.qt_ui(MessageBox, "FlexiKey", os.path.join(base, "assets", "icons", "keyboard.png"))
+
+    return tektik.handle(sys.argv, "FlexiKey", UpdateChecker.CURRENT_VERSION, "FlexiKey.App", ui)
+
+
 def main() -> int:
     from src.utils.crashlog import install_crash_log
     install_crash_log()
@@ -36,6 +48,11 @@ def main() -> int:
     if "--minimized" in sys.argv and not after_update:
         import time
         time.sleep(2)  # 2 saniye bekle, sistem hazır olsun
+
+    # Katılımsız kurulum: adında "Katılımsız" geçen exe kendini kurup kurulu kopyayı açar; "--kaldir" kurulu kopyayı kaldırır.
+    tektik_code = _tektik()
+    if tektik_code is not None:
+        return tektik_code
 
     from PyQt6.QtCore import Qt
     from PyQt6.QtWidgets import QApplication

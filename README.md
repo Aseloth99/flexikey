@@ -87,6 +87,8 @@ installer. Put it in a folder you can write to (for example the Desktop) so that
 
 Each [GitHub release](https://github.com/Aseloth99/flexikey/releases/latest) also carries an exe built from this repository's source at that version's tag. It takes its updates from the same channel as the official build.
 
+**Unattended install:** the same exe saved as `FlexiKey-Katılımsız.exe` (any file name containing "Katılımsız" or "Katilimsiz" works) installs FlexiKey for the current user when opened, without questions or administrator rights: it goes to `%LOCALAPPDATA%\Programs\FlexiKey`, gets Start menu and desktop shortcuts and an entry in Settings > Apps, where it can be removed (or `FlexiKey.exe --kaldir`, with `--sessiz` for a silent removal). Under any other name the exe runs as a portable app.
+
 **From source.** Requires Windows and Python 3.12 (the version the project is developed and tested with).
 
 ```powershell

@@ -33,16 +33,16 @@ def _mix(color: str, base: str, amount: float) -> str:
 
 
 def toast_colors(is_dark: bool, accent: str) -> dict:
-    """Ortak toast spec'i (MediaCompressor ve TransferTCP ile aynı): TERS renkli kapsül — koyu temada açık
-    (#ececec / #1a1a1a), açık temada koyu (#2b2b2b / #f2f2f2); kenar yazı renginin %14 karışımı, eylem düğmesi vurgunun
-    kapsül zemininde en az 4,5:1 okunan tonu, üzerine gelince %10 karışım. Başarı/hata yalnızca sol şeridi renklendirir
+    """Ortak toast spec'i (MediaCompressor ve TransferTCP ile aynı): temanın kendi renklerinde kart — koyu temada
+    #383838 / #f2f2f2, açık temada beyaz / #1a1a1a; kenar yazı renginin %20 karışımı, eylem düğmesi vurgunun kart
+    zemininde en az 4,5:1 okunan tonu, üzerine gelince %10 karışım. Başarı/hata yalnızca sol şeridi renklendirir
     (TransferTCP'nin ton renkleri)."""
-    bg, text = ("#ececec", "#1a1a1a") if is_dark else ("#2b2b2b", "#f2f2f2")
-    tones = {"success": "#2E7D32", "error": "#C62828"} if is_dark else {"success": "#81C784", "error": "#FF8A80"}
+    bg, text = ("#383838", "#f2f2f2") if is_dark else ("#ffffff", "#1a1a1a")
+    tones = {"success": "#81C784", "error": "#FF8A80"} if is_dark else {"success": "#2E7D32", "error": "#C62828"}
     return {
         "bg": bg,
         "text": text,
-        "border": _mix(text, bg, 0.14),
+        "border": _mix(text, bg, 0.20),
         "hover": _mix(text, bg, 0.10),
         "pressed": _mix(text, bg, 0.18),
         "action": _readable(accent, bg),
@@ -815,8 +815,8 @@ def _build_palette(is_dark: bool, accent_key: str) -> dict:
     base["border_focus"] = accent
     base["is_dark"] = is_dark
     base["accent_key"] = accent_key
-    # toast ters renkli: koyu temada açık kapsül -> vurgunun derin tonu, açık temada koyu kapsül -> parlak tonu (TransferTCP gibi)
-    base["toast"] = toast_colors(is_dark, spec["accent2"] if is_dark else spec["hi_dark"])
+    # toast temanın renklerinde: koyu kartta vurgunun parlak tonu, beyaz kartta derin tonu (TransferTCP gibi)
+    base["toast"] = toast_colors(is_dark, spec["hi_dark"] if is_dark else spec["accent2"])
     return base
 
 
@@ -1439,7 +1439,7 @@ def _build_qss(p: dict) -> str:
             padding: 5px 11px;
         }}
 
-        /* ── Pencere içi bildirim (toast): ortak spec, ters renkli kapsül (toast_colors) ── */
+        /* ── Pencere içi bildirim (toast): ortak spec, temanın renklerinde kart (toast_colors) ── */
         QFrame#toast {{
             background-color: {p['toast']['bg']};
             border: 1px solid {p['toast']['border']};

@@ -4,7 +4,7 @@ Kaydet / sil / dışa aktar gibi uygulama içi işlemlerin sonucu burada söylen
 kullanıcı başka hiçbir geri bildirim görmüyordu). Eylem düğmesi örn. "Geri al" ya da "Klasörü aç".
 
 - Renkleri tema stil sayfasından gelir (QFrame#toast, QLabel#toast_text, QPushButton#toast_action): MediaCompressor ve
-  TransferTCP ile ortak spec, temanın tersi renkli kapsül (theme_manager.toast_colors). Başarı / hata yalnızca solda
+  TransferTCP ile ortak spec, temanın renklerinde kart (theme_manager.toast_colors). Başarı / hata yalnızca solda
   renkli bir şerit ekler ([kind="..."]); bilgi kutusunda şerit yoktur.
 - Görünme/kaybolma 180 ms'lik hafif bir saydamlık geçişidir; Windows'ta animasyonlar kapalıysa geçiş olmaz.
 - Fare üstündeyken süre işlemez (okumaya / tıklamaya zaman kalır).

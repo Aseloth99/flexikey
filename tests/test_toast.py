@@ -97,12 +97,12 @@ if __name__ == "__main__":
 
 
 class ToastLookTests(unittest.TestCase):
-    """Ortak toast spec'i (MediaCompressor ve TransferTCP ile aynı): ters renkli kapsül, okunur eylem rengi."""
+    """Ortak toast spec'i (MediaCompressor ve TransferTCP ile aynı): temanın renklerinde kart, okunur eylem rengi."""
 
-    def test_the_capsule_is_inverted_like_the_other_apps(self):
+    def test_the_card_follows_the_theme_like_the_other_apps(self):
         from src.utils.theme_manager import ACCENTS, _build_palette, _build_qss, _contrast
 
-        for dark, bg, text in ((True, "#ececec", "#1a1a1a"), (False, "#2b2b2b", "#f2f2f2")):
+        for dark, bg, text in ((True, "#383838", "#f2f2f2"), (False, "#ffffff", "#1a1a1a")):
             for accent in ACCENTS:
                 t = _build_palette(dark, accent)["toast"]
                 self.assertEqual((t["bg"], t["text"]), (bg, text), (dark, accent))
