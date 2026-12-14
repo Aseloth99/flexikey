@@ -77,6 +77,9 @@ class SandboxTestCase(unittest.TestCase):
         legacy = mock.patch.object(cli, "_legacy_settings", return_value=None)  # proje kokundeki config.json'a bakma
         legacy.start()
         self.addCleanup(legacy.stop)
+        reads = mock.patch.object(cli, "_STDIN_READS", [])  # her testin kendi stdin okuma kaydi: sira bagimsiz
+        reads.start()
+        self.addCleanup(reads.stop)
         patcher, self.log_lines = capture_logs()
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -869,7 +872,7 @@ class AddExpansionTests(SandboxTestCase):
 
         def blocked(limit):
             _thread.interrupt_main()
-            release.wait(30)
+            release.wait(30)   # iptal edilemeyen bir bekleme: komut yine de hemen biter
             return b"late"
 
         with mock.patch.object(cli, "_read_stdin_bytes", side_effect=blocked):
@@ -877,6 +880,7 @@ class AddExpansionTests(SandboxTestCase):
             code, lines = run_cli("add-expansion", "--trigger", "/a", "--text-stdin")
         self.assertEqual((code, final(lines)["error"]["code"]), (1, "cancelled"))
         self.assertLess(time.monotonic() - started, 5)
+        self.assertTrue(cli._unfinished_stdin_read(), "the stuck read is remembered for the hard exit")
         self.assertEqual(self.config.read_bytes(), before)
 
     @unittest.skipUnless(sys.platform == "win32", "Windows only")
@@ -885,18 +889,21 @@ class AddExpansionTests(SandboxTestCase):
 
         self.seed()
         read_end, write_end = os.pipe()   # yazan ucu acik kalan boru: okuma gercekten takilir
-        self.addCleanup(os.close, write_end)
         self.addCleanup(os.close, read_end)
+        self.addCleanup(os.close, write_end)  # önce bu kapanır: takılı okuma EOF alır
 
         def blocking(limit):
             threading.Timer(0.3, _thread.interrupt_main).start()
             return os.read(read_end, limit)
 
         with mock.patch.object(cli, "_read_stdin_bytes", side_effect=blocking):
+            started = time.monotonic()
             code, lines = run_cli("add-expansion", "--trigger", "/a", "--text-stdin")
         self.assertEqual((code, final(lines)["error"]["code"]), (1, "cancelled"))
-        self.assertEqual([t.name for t in threading.enumerate() if t.name == "cli-stdin"], [], "the read was cancelled")
-        self.assertEqual(cli._BLOCKED_READERS, [])
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(len(cli._STDIN_READS), 1)
+        self.assertFalse(cli._unfinished_stdin_read(), "the pending read was cancelled")
+        self.assertEqual([t.name for t in threading.enumerate() if t.name == "cli-stdin"], [], "the reader ended")
 
     def test_a_read_that_cannot_be_cancelled_ends_the_process_without_teardown(self):
         script = r"""
@@ -908,7 +915,7 @@ def blocking(limit):
     threading.Timer(0.3, _thread.interrupt_main).start()
     return os.read(read_end, limit)
 cli._read_stdin_bytes = blocking
-cli._stop_reader = lambda thread, box, wait=2.0: cli._BLOCKED_READERS.append(thread)   # iptal edilemedi
+cli._stop_reader = lambda box, done, wait=2.0: None   # iptal edilemedi
 code = cli.main(["add-expansion", "--trigger", "/a", "--text-stdin"])
 print("not reached", flush=True)
 """
@@ -919,15 +926,53 @@ print("not reached", flush=True)
                               stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
         lines = [json.loads(line) for line in proc.stdout.decode("ascii").splitlines()]
         self.assertEqual((proc.returncode, lines[-1]["error"]["code"]), (1, "cancelled"), proc.stderr)
+        self.assertEqual(lines[0], {"event": "progress", "stage": "reading_stdin"})
         self.assertLess(time.monotonic() - started, 30)
         self.assertNotIn(b"not reached", proc.stdout)
 
     def test_in_process_callers_are_never_ended(self):
-        thread = threading.Thread(target=time.sleep, args=(0.5,), daemon=True)
-        thread.start()
-        with mock.patch.object(cli, "_BLOCKED_READERS", [thread]), mock.patch("os._exit") as hard_exit:
+        cli._STDIN_READS.append(threading.Event())   # bitmemis bir okuma
+        self.assertTrue(cli._unfinished_stdin_read())
+        with mock.patch("os._exit") as hard_exit:
             self.assertEqual(run_cli("version")[0], 0)
         hard_exit.assert_not_called()
+
+    def test_an_interrupt_while_the_reader_starts_is_still_handled(self):
+        """Kesme, okuma is parcacigi baslatilirken gelse bile okuma kaydedilir ve iptal edilir."""
+        import _thread
+
+        self.seed()
+        before = self.config.read_bytes()
+        read_end, write_end = os.pipe()
+        self.addCleanup(os.close, read_end)
+        self.addCleanup(os.close, write_end)  # önce bu kapanır: takılı okuma EOF alır
+        real_start = threading.Thread.start
+
+        def start_then_interrupt(thread):
+            real_start(thread)
+            if thread.name == "cli-stdin":
+                _thread.interrupt_main()
+
+        with mock.patch.object(cli, "_read_stdin_bytes", side_effect=lambda limit: os.read(read_end, limit)), \
+                mock.patch.object(threading.Thread, "start", start_then_interrupt):
+            code, lines = run_cli("add-expansion", "--trigger", "/a", "--text-stdin")
+        self.assertEqual((code, final(lines)["error"]["code"]), (1, "cancelled"))
+        self.assertEqual(len(cli._STDIN_READS), 1)
+        self.assertFalse(cli._unfinished_stdin_read(), "the read was cancelled")
+        self.assertEqual(self.config.read_bytes(), before)
+
+    def test_a_reader_that_never_ends_triggers_the_hard_exit_check(self):
+        self.assertFalse(cli._unfinished_stdin_read())
+        finished, pending = threading.Event(), threading.Event()
+        finished.set()
+        cli._STDIN_READS.extend([finished, pending])
+        self.assertTrue(cli._unfinished_stdin_read())
+        pending.set()
+        self.assertFalse(cli._unfinished_stdin_read())
+
+    def test_the_stdin_read_list_is_per_test(self):
+        """Onceki testlerin (takili birakilan dahil) okumalari bu testi etkilemez: sira bagimsiz."""
+        self.assertEqual(cli._STDIN_READS, [])
 
 
 # --------------------------------------------------------------------------------------------- remove

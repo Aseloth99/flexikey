@@ -459,33 +459,38 @@ def _strip_one_line_break(text: str) -> str:
     return text
 
 
-_BLOCKED_READERS: list = []  # iptalden sonra hâlâ okumada takılı kalan stdin iş parçacıkları (bkz. main)
+_STDIN_READS: list = []  # her stdin okumasının "bitti" olayı; biri bitmeden komut biterse main süreci sert kapatır
 
 
-def _stop_reader(thread: threading.Thread, box: dict, wait: float = 2.0) -> None:
+def _stop_reader(box: dict, done: threading.Event, wait: float = 2.0) -> None:
     """İptal: stdin'i okuyan iş parçacığının bekleyen okumasını iptal eder ve bitmesini bekler. Okuma, yorumlayıcı
-    kapanırken (stdin nesnesi yok edilirken) dönerse süreç erişim ihlaliyle düşer; bu yüzden çıkıştan önce bitmeli."""
-    if os.name == "nt":
-        try:
-            import ctypes
-            from ctypes import wintypes
+    kapanırken (stdin nesnesi yok edilirken) dönerse süreç erişim ihlaliyle düşer; bu yüzden çıkıştan önce bitmeli
+    (bitmezse main ``os._exit`` ile çıkar)."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
 
-            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            k32.OpenThread.argtypes, k32.OpenThread.restype = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], \
-                wintypes.HANDLE
-            k32.CancelSynchronousIo.argtypes, k32.CancelSynchronousIo.restype = [wintypes.HANDLE], wintypes.BOOL
-            k32.CloseHandle.argtypes, k32.CloseHandle.restype = [wintypes.HANDLE], wintypes.BOOL
-            deadline = time.monotonic() + wait
-            while thread.is_alive() and time.monotonic() < deadline:
-                handle = k32.OpenThread(0x0001, False, box.get("tid", 0))  # THREAD_TERMINATE: iptal için gereken hak
-                if handle:
-                    k32.CancelSynchronousIo(handle)
-                    k32.CloseHandle(handle)
-                thread.join(0.05)
-        except Exception:  # noqa: BLE001 - aşağıdaki son çare yeter
-            pass
-    if thread.is_alive():
-        _BLOCKED_READERS.append(thread)
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenThread.argtypes, k32.OpenThread.restype = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], \
+            wintypes.HANDLE
+        k32.CancelSynchronousIo.argtypes, k32.CancelSynchronousIo.restype = [wintypes.HANDLE], wintypes.BOOL
+        k32.CloseHandle.argtypes, k32.CloseHandle.restype = [wintypes.HANDLE], wintypes.BOOL
+        deadline = time.monotonic() + wait
+        while not done.is_set() and time.monotonic() < deadline:
+            # iş parçacığı henüz okumaya girmemiş olabilir: kimliği yoksa ya da iptal boşa düştüyse yeniden denenir
+            handle = k32.OpenThread(0x0001, False, box["tid"]) if box.get("tid") else None  # THREAD_TERMINATE hakkı
+            if handle:
+                k32.CancelSynchronousIo(handle)
+                k32.CloseHandle(handle)
+            done.wait(0.05)
+    except Exception:  # noqa: BLE001 - son çare main'deki os._exit
+        pass
+
+
+def _unfinished_stdin_read() -> bool:
+    return any(not done.is_set() for done in _STDIN_READS)
 
 
 def _read_text_stdin(ctx) -> str:
@@ -504,13 +509,13 @@ def _read_text_stdin(ctx) -> str:
         finally:
             done.set()
 
-    thread = threading.Thread(target=work, name="cli-stdin", daemon=True)
-    thread.start()
+    _STDIN_READS.append(done)  # başlatmadan önce: kesme tam başlatırken gelse de okuma unutulmaz
     try:
+        threading.Thread(target=work, name="cli-stdin", daemon=True).start()
         while not done.wait(0.1):
             pass
     except BaseException:
-        _stop_reader(thread, box)
+        _stop_reader(box, done)
         raise
     if "error" in box:
         raise CliError("stdin_failed", f"stdin could not be read: {box['error']}")
@@ -844,7 +849,7 @@ def main(argv: list[str], writer=None) -> int:
         argv, app=APP_ID, version=_version(), program=PROGRAM, description=DESCRIPTION, commands=build_commands(),
         writer=writer, notes=NOTES, on_internal_error=_log_internal_error,
     )
-    if writer is None and any(thread.is_alive() for thread in _BLOCKED_READERS):
+    if writer is None and _unfinished_stdin_read():
         # Sonuç yazıldı ama bir stdin okuması hâlâ takılı: yorumlayıcının kapanışı onu uyandırıp süreci düşürebilir.
         os._exit(code)
     return code
