@@ -15,9 +15,11 @@ from src.gui.message_box import configure as configure_message_box
 from src.gui.notification_manager import NotificationManager
 from src.gui.tray_manager import TrayManager
 from src.utils import self_update, startup
-from src.utils.helpers import log_info
+from src.utils.helpers import log_error, log_info
 from src.utils.locales import get_active_language
-from src.utils.settings_manager import SettingsManager, format_settings_warning, register_saved_items
+from src.utils.settings_manager import (
+    SettingsManager, SettingsUnavailable, format_settings_warning, register_saved_items,
+)
 from src.utils.theme_manager import ThemeManager, apply_app_font, combo_arrow_qss, readable_accent_text
 from src.utils.update_installer import BackgroundJob, UpdateInstaller
 from src.utils.updater import UpdateChecker
@@ -140,6 +142,10 @@ class FlexiKeyApp:
         self._update_cancelled = False
         self._last_progress = (0, 0, 0.0)      # pencere sonradan açılırsa ilerlemeyi hemen gösterir
         self._auto_update_timer = None
+
+        # Ayar dosyasının dışarıdan (komut satırı) değişmesi buradan itibaren izlenir: pencere listeleri birazdan
+        # yükler; arada gelen bir değişiklik izleyicinin ilk turunda yine yüklenir (bkz. _watch_settings_file)
+        self.settings_manager.consume_external_change()
 
         # Create main window
         self.main_window = MainWindow(
@@ -298,6 +304,9 @@ class FlexiKeyApp:
 
     def _start_hotkeys(self):
         """Kısayol ve genişletmeleri yükle, dinleyiciyi başlat"""
+        watch = getattr(self, '_watch_settings_file', None)   # testlerin sahte uygulamasında yok
+        if callable(watch):
+            watch()   # dış değişiklikler (komut satırı) izlenir; dosyanın şimdiki hali aşağıda yüklenir
         settings = self.settings_manager.load_settings()
 
         # Kayıt başına hata yalıtımı: tek bozuk kayıt diğer kısayolları öldürmez.
@@ -311,27 +320,78 @@ class FlexiKeyApp:
         )
         self._show_settings_warnings()
 
+    # ------------------------------------------------------------------ dışarıdan yapılan ayar değişiklikleri
+    SETTINGS_WATCH_MS = 1000
+
+    def _watch_settings_file(self):
+        """Komut satırı (`FlexiKey.exe --cli add-expansion` / `remove` / `import`) ya da elle düzenleme ayar dosyasını
+        değiştirirse kısayollar ve genişletmeler sessizce yeniden yüklenir (bildirim yok, tema yeniden uygulanmaz).
+        Uygulamanın kendi kayıtları sayılmaz: SettingsManager dosyanın imzasını tutar. Saniyede bir imzaya bakılır;
+        başlangıç noktası __init__'te, pencere listeleri yüklemeden önce alınır."""
+        timer = getattr(self, '_settings_watch', None)
+        if timer is None:
+            timer = self._settings_watch = QTimer(self.app)
+            timer.setInterval(self.SETTINGS_WATCH_MS)
+            timer.timeout.connect(self._on_settings_watch)
+        timer.start()
+
+    def _on_settings_watch(self):
+        """Dosya KATI okunur (SettingsManager.read_external_change): elle düzenlemedeki bir yazım hatası ya da okunamayan
+        (kilitli, yarım yazılmış) dosya yedekten geri yüklenmez, karantinaya alınmaz; yeniden yükleme atlanır ve değişiklik
+        tüketilmez, bir sonraki tur yeniden dener. Kurtarma yalnızca açılışta ve tepsideki "Yeniden Yükle"de yapılır."""
+        try:
+            settings = self.settings_manager.read_external_change()
+        except SettingsUnavailable as exc:
+            self._on_unreadable_settings_change(exc)
+            return
+        except Exception:
+            return
+        if settings is None:
+            return
+        self._settings_watch_bad = None
+        log_info("Ayar dosyasi disaridan degisti: kisayollar ve genisletmeler yeniden yuklendi")
+        try:
+            self.main_window.reload_items(settings)
+        except Exception as exc:
+            log_error("Disaridan degisen ayarlar yeniden yuklenemedi", exc)
+        self._show_settings_warnings()
+
+    def _on_unreadable_settings_change(self, exc):
+        """Dışarıdan değişen dosya okunamadı: aynı hal (neden + dosya imzası) için günlüğe bir kez yazılır. Bozuksa ve aynı
+        bozuk hal bir sonraki turda da sürüyorsa (kaydedilmekte olan yarım dosya değil) kullanıcıya bir kez sessiz tepsi
+        uyarısı gösterilir."""
+        state = (exc.reason, getattr(exc, "signature", None))
+        previous = getattr(self, "_settings_watch_bad", None)
+        self._settings_watch_bad = state
+        if state != previous:
+            log_info(f"Ayar dosyasi disaridan degisti ama okunamadi ({exc.reason}); yeniden yukleme atlandi")
+            return
+        if exc.reason != "corrupt" or getattr(self, "_settings_watch_warned", None) == state:
+            return
+        self._settings_watch_warned = state
+        self._show_settings_warning("external_corrupt", self.settings_manager.settings_file)
+
     def _show_settings_warnings(self):
         """Ayar dosyası kurtarma/atlama uyarılarını (varsa) tepsi balonuyla göster.
 
         Bildirimler kapalı olsa bile gösterilir: bu, veri kaybı riski olan bir durumdur.
         """
-        warnings = SettingsManager.pop_warnings()
-        if not warnings:
-            return
+        for kind, detail in SettingsManager.pop_warnings():
+            self._show_settings_warning(kind, detail)
+
+    def _show_settings_warning(self, kind: str, detail: str):
         from src.utils.locales import get_active_language, t
         from PyQt6.QtWidgets import QSystemTrayIcon
         lang = getattr(self.main_window, "lang", None) or get_active_language()
-        for kind, detail in warnings:
-            message = format_settings_warning(kind, detail, lang)
-            log_info(f"Ayar uyarisi: {message}")
-            try:
-                self.tray_manager.tray_icon.showMessage(
-                    t("settings_warn_title", lang), message,
-                    QSystemTrayIcon.MessageIcon.Warning, 15000,
-                )
-            except Exception:
-                pass
+        message = format_settings_warning(kind, detail, lang)
+        log_info(f"Ayar uyarisi: {message}")
+        try:
+            self.tray_manager.tray_icon.showMessage(
+                t("settings_warn_title", lang), message,
+                QSystemTrayIcon.MessageIcon.Warning, 15000,
+            )
+        except Exception:
+            pass
 
     def get_resource_path(self, relative_path):
         """Resource path için - EXE ve normal çalışma için"""

@@ -364,6 +364,7 @@ class TrayManager(QObject):
     def disable_all_hotkeys(self):
         """Tüm kısayolları devre dışı bırak"""
         self.hotkey_manager.clear_all()
+        self.main_window.hotkeys_suspended = True   # dışarıdan gelen değişiklik bunları yeniden açmaz (reload_items)
         from src.utils.locales import t, get_active_language
         lang = get_active_language(self.main_window.settings_manager.load_settings())
         self.show_message(t("tray_hotkeys_disabled", lang), t("tray_hotkeys_disabled_msg", lang))

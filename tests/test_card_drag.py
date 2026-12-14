@@ -172,22 +172,49 @@ class SettingsMoveTest(unittest.TestCase):
             data = SettingsManager(settings_path=os.path.join(tmp, "c.json")).load_settings()
             self.assertEqual([h["shortcut"] for h in data["hotkeys"]], ["ctrl+1", "ctrl+2", "ctrl+0"])
             self.assertEqual([e["trigger"] for e in data["expansions"]], [";t2", ";t0", ";t1"])
-            sm.move_hotkey(0, 9)  # liste bu arada kısaldıysa: dokunulmaz
-            sm.move_hotkey(-1, 0)
+            self.assertFalse(sm.move_hotkey(0, 9))  # liste bu arada kısaldıysa: dokunulmaz
+            self.assertFalse(sm.move_hotkey(-1, 0))
             again = sm.load_settings()
             self.assertEqual([h["shortcut"] for h in again["hotkeys"]], ["ctrl+1", "ctrl+2", "ctrl+0"])
+
+    def test_move_checks_that_the_window_still_shows_the_file(self):
+        """Pencerenin gösterdiği satırlar dosyadakiyle uyuşmuyorsa (komut satırı bu arada bir öğe sildi) taşınmaz."""
+        with tempfile.TemporaryDirectory() as tmp:
+            sm = SettingsManager(settings_path=os.path.join(tmp, "c.json"))
+            for i in range(3):
+                sm.add_hotkey(f"Ctrl+{i}", "text", f"v{i}")
+            stamp = os.stat(sm.settings_file).st_mtime_ns
+            self.assertFalse(sm.move_hotkey(0, 2, expect=("ctrl+9", "ctrl+2")))
+            self.assertEqual(os.stat(sm.settings_file).st_mtime_ns, stamp, "nothing is saved")
+            self.assertTrue(sm.move_hotkey(0, 2, expect=("ctrl+0", "ctrl+2")), "keys are normalised")
+            self.assertEqual([h["shortcut"] for h in sm.load_settings()["hotkeys"]], ["Ctrl+1", "Ctrl+2", "Ctrl+0"])
 
 
 class MainWindowWiringTest(unittest.TestCase):
     def test_a_drop_saves_the_order_and_keeps_the_moved_card_selected(self):
         from src.gui import main_window
 
-        for name, move, load in (("_on_hotkeys_reordered", "move_hotkey", "load_hotkeys"),
-                                 ("_on_expansions_reordered", "move_expansion", "load_expansions")):
+        for name, prefix, move, load in (("_on_hotkeys_reordered", "hotkey", "move_hotkey", "load_hotkeys"),
+                                         ("_on_expansions_reordered", "exp", "move_expansion", "load_expansions")):
             window = mock.Mock()
+            window._reorder = lambda *a: main_window.MainWindow._reorder(window, *a)
+            window._shown_key = lambda p, row: f"{p}-{row}"
+            getattr(window.settings_manager, move).return_value = True
             getattr(main_window.MainWindow, name)(window, 0, 2)
-            getattr(window.settings_manager, move).assert_called_once_with(0, 2)
+            getattr(window.settings_manager, move).assert_called_once_with(0, 2, expect=(f"{prefix}-0", f"{prefix}-2"))
             getattr(window, load).assert_called_once_with(keep_row=2)
+
+    def test_a_drop_on_a_list_that_changed_meanwhile_moves_nothing(self):
+        from src.gui import main_window
+
+        window = mock.Mock(lang="tr")
+        window._shown_key = lambda p, row: f"{p}-{row}"
+        window.settings_manager.move_hotkey.return_value = False   # dosya gösterilenle uyuşmadı
+        with mock.patch.object(main_window, "_feedback") as feedback:
+            main_window.MainWindow._reorder(window, "hotkey", 0, 2)
+        feedback.assert_called_once()
+        self.assertEqual(feedback.call_args.args[2], "error")
+        window.load_hotkeys.assert_called_once_with()
 
     def test_both_lists_are_wired(self):
         source = (pathlib.Path(__file__).resolve().parents[1] / "src" / "gui" / "main_window.py").read_text(encoding="utf-8")

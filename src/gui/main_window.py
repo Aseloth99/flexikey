@@ -38,8 +38,13 @@ from src.gui.command_icons import ACTION_GLYPHS, GROUP_GLYPHS, GlyphLabel, comma
 from src.gui.window_glyphs import CLOSE, MAXIMIZE, MINIMIZE, RESTORE, UPDATE, TitleGlyphButton, readable_accent
 from src.utils.helpers import format_shortcut_for_display
 from src.utils.settings_manager import (
-    DEFAULT_SETTINGS, exportable_records, is_locked_secret, is_secret_record, register_saved_items, secret_count,
+    DEFAULT_SETTINGS, SECRET_FROM_OTHER_ACCOUNT, exportable_records, is_locked_secret, is_secret_record, item_key,
+    register_saved_items, secret_count,
 )
+
+
+class _ItemGone(Exception):
+    """Satır numarasıyla seçilen öğe dosyada artık yok (bu arada komut satırı ya da elle düzenleme sildi)."""
 from src.utils import startup
 from src.core.clipboard_utils import private_mime_data
 
@@ -3283,6 +3288,89 @@ class MainWindow(QMainWindow):
             return idx
         return getattr(self, '_selected_expansion_row', -1)
 
+    # ------------------------------------------------------------------ öğe kimliği (satır numarası değil)
+    # Liste en son yüklendiği andaki dosyayı gösterir; komut satırı (ya da elle düzenleme) dosyayı bu arada değiştirmiş
+    # olabilir (izleyici en geç bir saniye sonra yeniden yükler; açık menü / diyalog sırasında da). Bu yüzden eylemler
+    # satır numarasıyla değil, gösterilen kartın kimliğiyle (kısayol / tetikleyici, bkz. item_key) çalışır: kimlik o anki
+    # dosyada aranır; yoksa hiçbir şey yapılmaz, kısa bir uyarı gösterilir ve liste yenilenir.
+    @staticmethod
+    def _kind(prefix: str) -> str:
+        return 'hotkeys' if prefix == "hotkey" else 'expansions'
+
+    def _shown_key(self, prefix: str, row) -> str | None:
+        """Listede `row` sırasında GÖSTERİLEN kartın kimliği (son yüklemedeki)."""
+        keys = getattr(self, '_shown_keys', {}).get(prefix) or []
+        if isinstance(row, int) and not isinstance(row, bool) and 0 <= row < len(keys):
+            return keys[row]
+        return None
+
+    def _target(self, prefix: str, row=None, key: str | None = None):
+        """Eylemin hedefi: (kimlik, satır ipucu) ya da seçim yoksa None. key verilmişse (kartın menüsü, menü açılırken
+        alınmış) o kullanılır; yoksa satır (ya da seçili kart) gösterilen listedeki kimliğe çevrilir."""
+        resolve = self._resolve_hotkey_row if prefix == "hotkey" else self._resolve_expansion_row
+        hint = resolve(row)
+        if key is None:
+            if hint < 0:
+                return None
+            key = self._shown_key(prefix, hint)
+            if key is None:
+                return None
+        return key, hint
+
+    def _locate(self, prefix: str, items: list, key: str, hint: int = -1) -> int:
+        """Kimliğin o anki kayıtlardaki yeri (-1: yok). Aynı kimlik birden çok kez varsa ipucundaki tercih edilir."""
+        kind = self._kind(prefix)
+        if 0 <= hint < len(items) and item_key(kind, items[hint]) == key:
+            return hint
+        for index, record in enumerate(items):
+            if item_key(kind, record) == key:
+                return index
+        return -1
+
+    def _row_of(self, prefix: str, key: str | None, last: bool = False) -> int:
+        """Gösterilen listede kimliğin satırı (-1: yok)."""
+        keys = getattr(self, '_shown_keys', {}).get(prefix) or []
+        rows = [i for i, k in enumerate(keys) if k == key]
+        if not rows:
+            return -1
+        return rows[-1] if last else rows[0]
+
+    def _item_label(self, prefix: str, key: str) -> str:
+        return format_shortcut_for_display(key) if prefix == "hotkey" else key
+
+    def _item_gone(self, prefix: str, key: str) -> None:
+        _feedback(self, t("item_gone", self.lang).format(self._item_label(prefix, key)), "error")
+        self._reload_list(prefix)
+
+    def _reload_list(self, prefix: str) -> None:
+        (self.load_hotkeys if prefix == "hotkey" else self.load_expansions)()
+
+    def _fresh_item(self, prefix: str, row=None, key: str | None = None):
+        """Hedef öğe o anki dosyadan: (kimlik, satır, kayıt). Seçim yoksa None; öğe dosyada yoksa uyarı gösterilir, liste
+        yenilenir ve None döner."""
+        target = self._target(prefix, row, key)
+        if target is None:
+            return None
+        key, hint = target
+        items = self.settings_manager.load_settings().get(self._kind(prefix), [])
+        index = self._locate(prefix, items, key, hint)
+        if index < 0:
+            self._item_gone(prefix, key)
+            return None
+        return key, index, items[index]
+
+    def _restore_selection(self, prefix: str, keys: list, keep_row, keep_key, current_row: int) -> int:
+        """Yeniden yüklemede seçilecek satır: önce kimlik (verilen ya da önceden seçili kartınki; aynı kimlik birden çok
+        kez varsa istenen/önceki satırdaki), sonra satır."""
+        if keep_key is not None and keep_key in keys:
+            for row in (keep_row, current_row):
+                if isinstance(row, int) and 0 <= row < len(keys) and keys[row] == keep_key:
+                    return row
+            return keys.index(keep_key)
+        if keep_row is not None:
+            return keep_row
+        return current_row
+
     def _site_label(self, url: str) -> str:
         from urllib.parse import urlparse
         raw = (url or "").strip()
@@ -3367,9 +3455,21 @@ class MainWindow(QMainWindow):
             return t(cmd_keys[cmd_value], self.lang)
         return cmd_value or ""
 
-    def load_hotkeys(self, keep_row: int | None = None):
-        settings = self.settings_manager.load_settings()
+    def load_hotkeys(self, keep_row: int | None = None, keep_key: str | None = None, settings: dict | None = None):
+        """Kısayol listesini yeniden kurar. Seçim kimlikle korunur (keep_key ya da önceden seçili kartın kimliği; dosya
+        bu arada değiştiyse de aynı öğe seçili kalır), bulunamazsa satırla. settings: izleyicinin katı okuduğu ayarlar."""
+        current = self.hotkeys_list.selected_index()
+        if current < 0:
+            current = getattr(self, '_selected_hotkey_row', 0)
+        if keep_key is None and keep_row is None:
+            keep_key = self._shown_key("hotkey", current)
+        if settings is None:
+            settings = self.settings_manager.load_settings()
         hotkeys = settings.get('hotkeys', [])
+        keys = [item_key('hotkeys', h) for h in hotkeys]
+        if not hasattr(self, '_shown_keys'):
+            self._shown_keys = {}
+        self._shown_keys["hotkey"] = keys
 
         # actions on an entry only make sense once there is one
         self._set_toolbar_has_items("hotkey", bool(hotkeys))
@@ -3418,12 +3518,7 @@ class MainWindow(QMainWindow):
                 detail_glyph=detail_glyph,
             )
             cards.append(card)
-        if keep_row is not None:
-            select_row = keep_row
-        else:
-            select_row = self.hotkeys_list.selected_index()
-            if select_row < 0:
-                select_row = getattr(self, '_selected_hotkey_row', 0)
+        select_row = self._restore_selection("hotkey", keys, keep_row, keep_key, current)
         if select_row < 0:
             select_row = 0
         self.hotkeys_list.set_cards(cards, select_row=select_row)
@@ -3439,9 +3534,20 @@ class MainWindow(QMainWindow):
             repl = doc.toPlainText()
         return repl
 
-    def load_expansions(self, keep_row: int | None = None):
-        settings = self.settings_manager.load_settings()
+    def load_expansions(self, keep_row: int | None = None, keep_key: str | None = None, settings: dict | None = None):
+        """Genişletme listesini yeniden kurar; seçim load_hotkeys'teki gibi kimlikle korunur."""
+        current = self.expansions_list.selected_index()
+        if current < 0:
+            current = getattr(self, '_selected_expansion_row', 0)
+        if keep_key is None and keep_row is None:
+            keep_key = self._shown_key("exp", current)
+        if settings is None:
+            settings = self.settings_manager.load_settings()
         expansions = settings.get('expansions', [])
+        keys = [item_key('expansions', e) for e in expansions]
+        if not hasattr(self, '_shown_keys'):
+            self._shown_keys = {}
+        self._shown_keys["exp"] = keys
 
         self._set_toolbar_has_items("exp", bool(expansions))
 
@@ -3474,12 +3580,7 @@ class MainWindow(QMainWindow):
                 chip_glyph=ACTION_GLYPHS["secret" if is_secret else ("rich" if is_rich else "expansion")],
             )
             cards.append(card)
-        if keep_row is not None:
-            select_row = keep_row
-        else:
-            select_row = self.expansions_list.selected_index()
-            if select_row < 0:
-                select_row = getattr(self, '_selected_expansion_row', 0)
+        select_row = self._restore_selection("exp", keys, keep_row, keep_key, current)
         if select_row < 0:
             select_row = 0
         self.expansions_list.set_cards(cards, select_row=select_row)
@@ -3487,13 +3588,22 @@ class MainWindow(QMainWindow):
         self._enable_mouse_tracking(self.expansions_list)
     
     def _on_hotkeys_reordered(self, old_row: int, new_row: int):
-        """Kart sürüklenip bırakıldı: sıra kaydedilir (kısayolların çalışması sıradan bağımsız)."""
-        self.settings_manager.move_hotkey(old_row, new_row)
-        self.load_hotkeys(keep_row=new_row)
+        """Kart sürüklenip bırakıldı: sıra kaydedilir (kısayolların çalışması sıradan bağımsız). Dosyadaki liste
+        gösterilenle uyuşmuyorsa (bu arada komut satırı değiştirdi) hiçbir şey taşınmaz, liste yenilenir."""
+        self._reorder("hotkey", old_row, new_row)
 
     def _on_expansions_reordered(self, old_row: int, new_row: int):
-        self.settings_manager.move_expansion(old_row, new_row)
-        self.load_expansions(keep_row=new_row)
+        self._reorder("exp", old_row, new_row)
+
+    def _reorder(self, prefix: str, old_row: int, new_row: int):
+        move = self.settings_manager.move_hotkey if prefix == "hotkey" else self.settings_manager.move_expansion
+        load = self.load_hotkeys if prefix == "hotkey" else self.load_expansions
+        expect = (self._shown_key(prefix, old_row), self._shown_key(prefix, new_row))
+        if move(old_row, new_row, expect=expect) is False and old_row != new_row:
+            _feedback(self, t("list_changed", self.lang), "error")
+            load()
+            return
+        load(keep_row=new_row)
 
     def add_hotkey(self):
         dialog = HotkeyDialog(self)
@@ -3516,25 +3626,31 @@ class MainWindow(QMainWindow):
                     data.get('is_rich', False), secret=data.get('is_secret', False)
                 )
             
-            row = len(self.settings_manager.load_settings().get('hotkeys', [])) - 1
-            self.load_hotkeys(keep_row=row)
+            key = item_key('hotkeys', data)
+            self.load_hotkeys(keep_key=key)
+            row = self._row_of("hotkey", key, last=True)   # yeni kayıt sona eklendi
+            self.hotkeys_list.setCurrentRow(row)
             self._reveal_row("hotkey", row)
             _feedback(self, t("hotkey_added", self.lang).format(format_shortcut_for_display(data['shortcut'])))
     
-    def edit_hotkey(self, row=None):
-        row = self._resolve_hotkey_row(row)
-        if row < 0:
-            return   # seçim yok: düğmeler pasif, diyalog açılmaz
-        
-        settings = self.settings_manager.load_settings()
-        hotkey = settings['hotkeys'][row]
+    def edit_hotkey(self, row=None, key=None):
+        found = self._fresh_item("hotkey", row, key)
+        if found is None:
+            return   # seçim yok (düğmeler pasif) ya da öğe bu arada silindi: diyalog açılmaz
+        key, row, hotkey = found
         
         dialog = HotkeyDialog(self, hotkey)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             new_data = dialog.get_data()
+            label = format_shortcut_for_display(hotkey['shortcut'])
             
+            # Diyalog açıkken öğe başka yerden (komut satırı) silindiyse kayıt yapılmaz, kısayol da kurulmaz
+            if self.settings_manager.update_hotkey(hotkey['shortcut'], new_data) is False:
+                self.hotkey_manager.remove_hotkey(hotkey['shortcut'])
+                _feedback(self, t("edit_conflict", self.lang).format(label), "error")
+                self.load_hotkeys()
+                return
             self.hotkey_manager.remove_hotkey(hotkey['shortcut'])
-            self.settings_manager.update_hotkey(hotkey['shortcut'], new_data)
             
             if new_data['enabled']:
                 self.hotkey_manager.add_hotkey(
@@ -3542,18 +3658,16 @@ class MainWindow(QMainWindow):
                     new_data.get('is_rich', False), secret=new_data.get('is_secret', False)
                 )
             
-            self.load_hotkeys(keep_row=row)
+            self.load_hotkeys(keep_row=row, keep_key=item_key('hotkeys', new_data))
             _feedback(self, t("hotkey_updated", self.lang).format(format_shortcut_for_display(new_data['shortcut'])))
     
-    def delete_hotkey(self, row=None):
-        row = self._resolve_hotkey_row(row)
-        if row < 0:
-            return   # seçim yok: düğmeler pasif, diyalog açılmaz
+    def delete_hotkey(self, row=None, key=None):
+        found = self._fresh_item("hotkey", row, key)
+        if found is None:
+            return   # seçim yok (düğmeler pasif) ya da öğe bu arada silindi
+        key, row, hotkey = found
         
         # Onay sorusu yok: silme hemen yapılır, güvenlik ağı bildirimdeki "Geri Al"dır.
-        settings = self.settings_manager.load_settings()
-        hotkey = settings['hotkeys'][row]
-
         self.hotkey_manager.remove_hotkey(hotkey['shortcut'])
         self.settings_manager.remove_hotkey(hotkey['shortcut'])
 
@@ -3577,19 +3691,27 @@ class MainWindow(QMainWindow):
                 hotkey['shortcut'], hotkey['action_type'], hotkey['action_value'],
                 hotkey.get('is_rich', False), secret=is_secret_record(hotkey)
             )
-        self.load_hotkeys(keep_row=row)
-        self._reveal_row("hotkey", row)
+        key = item_key('hotkeys', hotkey)
+        self.load_hotkeys(keep_row=row, keep_key=key)
+        self._reveal_row("hotkey", row if self._shown_key("hotkey", row) == key else self._row_of("hotkey", key))
         _feedback(self, t("hotkey_restored", self.lang).format(label))
     
-    def toggle_hotkey(self, row=None):
-        row = self._resolve_hotkey_row(row)
-        if row < 0:
+    def toggle_hotkey(self, row=None, key=None):
+        target = self._target("hotkey", row, key)
+        if target is None:
             return   # seçim yok: düğmeler pasif, diyalog açılmaz
+        key, hint = target
 
-        with self.settings_manager.transaction() as settings:
-            hotkey = settings['hotkeys'][row]
-            hotkey['enabled'] = not hotkey.get('enabled', True)
-            settings['hotkeys'][row] = hotkey
+        try:
+            with self.settings_manager.transaction() as settings:
+                index = self._locate("hotkey", settings['hotkeys'], key, hint)
+                if index < 0:
+                    raise _ItemGone()   # kaydetmeden çık
+                hotkey = settings['hotkeys'][index]
+                hotkey['enabled'] = not hotkey.get('enabled', True)
+        except _ItemGone:
+            self._item_gone("hotkey", key)
+            return
 
         if hotkey['enabled']:
             if not is_locked_secret(hotkey):
@@ -3602,7 +3724,7 @@ class MainWindow(QMainWindow):
             self.hotkey_manager.remove_hotkey(hotkey['shortcut'])
             _feedback(self, t("hotkey_disabled", self.lang).format(format_shortcut_for_display(hotkey['shortcut'])), "info")
 
-        self.load_hotkeys(keep_row=row)
+        self.load_hotkeys(keep_row=index, keep_key=key)
     
     def add_expansion(self):
         dialog = ExpansionDialog(self)
@@ -3624,25 +3746,30 @@ class MainWindow(QMainWindow):
                     data.get('is_rich', False)
                 )
             
-            row = len(self.settings_manager.load_settings().get('expansions', [])) - 1
-            self.load_expansions(keep_row=row)
+            key = item_key('expansions', data)
+            self.load_expansions(keep_key=key)
+            row = self._row_of("exp", key, last=True)   # yeni kayıt sona eklendi
+            self.expansions_list.setCurrentRow(row)
             self._reveal_row("exp", row)
             _feedback(self, t("expansion_added", self.lang).format(data['trigger']))
     
-    def edit_expansion(self, row=None):
-        row = self._resolve_expansion_row(row)
-        if row < 0:
-            return   # seçim yok: düğmeler pasif, diyalog açılmaz
-        
-        settings = self.settings_manager.load_settings()
-        exp = settings['expansions'][row]
+    def edit_expansion(self, row=None, key=None):
+        found = self._fresh_item("exp", row, key)
+        if found is None:
+            return   # seçim yok (düğmeler pasif) ya da öğe bu arada silindi: diyalog açılmaz
+        key, row, exp = found
         
         dialog = ExpansionDialog(self, exp)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             new_data = dialog.get_data()
             
+            # Diyalog açıkken öğe başka yerden (komut satırı) silindiyse kayıt yapılmaz, genişletme de kurulmaz
+            if self.settings_manager.update_expansion(exp['trigger'], new_data) is False:
+                self.hotkey_manager.remove_expansion(exp['trigger'])
+                _feedback(self, t("edit_conflict", self.lang).format(exp['trigger']), "error")
+                self.load_expansions()
+                return
             self.hotkey_manager.remove_expansion(exp['trigger'])
-            self.settings_manager.update_expansion(exp['trigger'], new_data)
             
             if new_data['enabled']:
                 self.hotkey_manager.add_expansion(
@@ -3650,18 +3777,16 @@ class MainWindow(QMainWindow):
                     new_data.get('is_rich', False)
                 )
             
-            self.load_expansions(keep_row=row)
+            self.load_expansions(keep_row=row, keep_key=item_key('expansions', new_data))
             _feedback(self, t("expansion_updated", self.lang).format(new_data['trigger']))
     
-    def delete_expansion(self, row=None):
-        row = self._resolve_expansion_row(row)
-        if row < 0:
-            return   # seçim yok: düğmeler pasif, diyalog açılmaz
+    def delete_expansion(self, row=None, key=None):
+        found = self._fresh_item("exp", row, key)
+        if found is None:
+            return   # seçim yok (düğmeler pasif) ya da öğe bu arada silindi
+        key, row, exp = found
         
         # Onay sorusu yok: silme hemen yapılır, güvenlik ağı bildirimdeki "Geri Al"dır.
-        settings = self.settings_manager.load_settings()
-        exp = settings['expansions'][row]
-
         self.hotkey_manager.remove_expansion(exp['trigger'])
         self.settings_manager.remove_expansion(exp['trigger'])
 
@@ -3681,19 +3806,27 @@ class MainWindow(QMainWindow):
             items.insert(row, exp)
         if exp.get('enabled', True) and not is_locked_secret(exp):
             self.hotkey_manager.add_expansion(exp['trigger'], exp['replacement'], exp.get('is_rich', False))
-        self.load_expansions(keep_row=row)
-        self._reveal_row("exp", row)
+        key = item_key('expansions', exp)
+        self.load_expansions(keep_row=row, keep_key=key)
+        self._reveal_row("exp", row if self._shown_key("exp", row) == key else self._row_of("exp", key))
         _feedback(self, t("expansion_restored", self.lang).format(trigger))
     
-    def toggle_expansion(self, row=None):
-        row = self._resolve_expansion_row(row)
-        if row < 0:
+    def toggle_expansion(self, row=None, key=None):
+        target = self._target("exp", row, key)
+        if target is None:
             return   # seçim yok: düğmeler pasif, diyalog açılmaz
+        key, hint = target
 
-        with self.settings_manager.transaction() as settings:
-            exp = settings['expansions'][row]
-            exp['enabled'] = not exp.get('enabled', True)
-            settings['expansions'][row] = exp
+        try:
+            with self.settings_manager.transaction() as settings:
+                index = self._locate("exp", settings['expansions'], key, hint)
+                if index < 0:
+                    raise _ItemGone()   # kaydetmeden çık
+                exp = settings['expansions'][index]
+                exp['enabled'] = not exp.get('enabled', True)
+        except _ItemGone:
+            self._item_gone("exp", key)
+            return
 
         if exp['enabled']:
             if not is_locked_secret(exp):
@@ -3706,7 +3839,7 @@ class MainWindow(QMainWindow):
             self.hotkey_manager.remove_expansion(exp['trigger'])
             _feedback(self, t("expansion_disabled", self.lang).format(exp['trigger']), "info")
 
-        self.load_expansions(keep_row=row)
+        self.load_expansions(keep_row=index, keep_key=key)
     
     def toggle_current_item(self):
         """Mevcut tab'a göre toggle"""
@@ -3716,19 +3849,27 @@ class MainWindow(QMainWindow):
             self.toggle_expansion()
 
     # ------------------------------------------------------------------ kartın sağ tık menüsü
-    def _card_record(self, prefix: str, row: int) -> dict | None:
-        items = self.settings_manager.load_settings().get('hotkeys' if prefix == "hotkey" else 'expansions', [])
-        return items[row] if 0 <= row < len(items) else None
+    def _card_record(self, prefix: str, row: int, key: str | None = None):
+        """`row` sırasında gösterilen kartın (ya da `key` kimliğinin) o anki dosyadaki kaydı: (kimlik, kayıt). Kart yoksa
+        None; öğe bu arada dosyadan silindiyse uyarı gösterilir, liste yenilenir ve None döner."""
+        if key is None and self._shown_key(prefix, row) is None:
+            return None
+        found = self._fresh_item(prefix, row, key)
+        return None if found is None else (found[0], found[2])
 
     def card_menu(self, prefix: str, row: int) -> QMenu | None:
         """Kartın menüsü: Düzenle · Pasif Yap / Aktif Yap · Kopyala · — · Sil.
 
         Eylemler araç çubuğu, çift tık ve Delete tuşuyla aynı yöntemlere gider (silme onay sormaz; "Geri Al" vardır). Gizli öğe de
         kopyalanır ama pano geçmişine / buluta girmez ve SECRET_CLIPBOARD_MS sonra panodan silinir (copy_item);
-        bu bilgisayarda açılamayan (kilitli) gizli öğede kopyalanacak değer yoktur: Kopyala pasif kalır."""
-        record = self._card_record(prefix, row)
-        if record is None:
+        bu bilgisayarda açılamayan (kilitli) gizli öğede kopyalanacak değer yoktur: Kopyala pasif kalır.
+
+        Eylemler kartın kimliğini (menü açılırken alınan) taşır: menü açıkken dosya değişip liste yeniden yüklense de
+        menünün açıldığı öğeye gider; öğe silindiyse hiçbir şey yapılmaz."""
+        found = self._card_record(prefix, row)
+        if found is None:
             return None
+        key, record = found
         if prefix == "hotkey":
             edit, toggle, delete = self.edit_hotkey, self.toggle_hotkey, self.delete_hotkey
         else:
@@ -3737,9 +3878,9 @@ class MainWindow(QMainWindow):
         menu.setObjectName("card_menu")
         menu.setToolTipsVisible(True)
         menu.addAction(menu_icon("rename"), strip_symbols(t("btn_edit", self.lang))).triggered.connect(
-            lambda *_: edit(row))
+            lambda *_: edit(row, key=key))
         state_key = "card_disable" if record.get('enabled', True) else "card_enable"
-        menu.addAction(menu_icon("bolt"), t(state_key, self.lang)).triggered.connect(lambda *_: toggle(row))
+        menu.addAction(menu_icon("bolt"), t(state_key, self.lang)).triggered.connect(lambda *_: toggle(row, key=key))
         copy_action = menu.addAction(menu_icon("copy"), t("card_copy", self.lang))
         if is_locked_secret(record):
             copy_action.setEnabled(False)
@@ -3747,10 +3888,10 @@ class MainWindow(QMainWindow):
         else:
             if is_secret_record(record):
                 copy_action.setToolTip(t("card_copy_secret_tip", self.lang))
-            copy_action.triggered.connect(lambda *_: self.copy_item(prefix, row))
+            copy_action.triggered.connect(lambda *_: self.copy_item(prefix, row, key=key))
         menu.addSeparator()
         menu.addAction(menu_icon("trash"), strip_symbols(t("btn_delete", self.lang))).triggered.connect(
-            lambda *_: delete(row))
+            lambda *_: delete(row, key=key))
         return menu
 
     def _show_card_menu(self, prefix: str, row: int, global_pos):
@@ -3766,15 +3907,18 @@ class MainWindow(QMainWindow):
         if card is not None and listing.card_at(row) is card:
             settle_hover(card)  # menü fareyi tuttu: dışarı tıklanıp kapanınca kart üzerine gelinmiş gibi kalmasın
 
-    def copy_item(self, prefix: str, row: int) -> bool:
+    def copy_item(self, prefix: str, row: int, key: str | None = None) -> bool:
         """Kartın içeriğini (kartta kısaltılmış görünenin tamamı) panoya kopyalar; biçimli metin biçimiyle gider.
         Bildirimde yalnızca kısayol / tetikleyici adı olur, içerik olmaz.
 
         Gizli öğe düz metin olarak, gizlilik işaretleriyle gider (Win+V geçmişi, bulut panosu ve pano izleyen
         programlar almaz) ve SECRET_CLIPBOARD_MS sonra, pano hâlâ onu tutuyorsa silinir; uygulama kapanırken de.
-        Kilitli (bu bilgisayarda açılamayan) gizli öğenin değeri yoktur: kopyalanmaz."""
-        record = self._card_record(prefix, row)
-        if record is None or is_locked_secret(record):
+        Kilitli (bu bilgisayarda açılamayan) gizli öğenin değeri yoktur: kopyalanmaz. Öğe kimliğiyle bulunur (bkz. card_menu)."""
+        found = self._card_record(prefix, row, key)
+        if found is None:
+            return False
+        record = found[1]
+        if is_locked_secret(record):
             return False
         if is_secret_record(record):
             name = (format_shortcut_for_display(record.get('shortcut', '')) if prefix == "hotkey"
@@ -3978,6 +4122,7 @@ class MainWindow(QMainWindow):
     def reload_settings(self):
         # Sadece kısayolları temizle (genişletmeleri değil!)
         self.hotkey_manager.clear_all()
+        self.hotkeys_suspended = False   # tepsideki "Tüm Kısayolları Devre Dışı Bırak" burada sona erer
         
         self.load_data()
         
@@ -3988,7 +4133,23 @@ class MainWindow(QMainWindow):
         register_saved_items(settings, self.hotkey_manager)
 
         self.notification_manager.success(t("settings_reloaded", self.lang))
-    
+
+    def reload_items(self, settings: dict | None = None):
+        """Ayar dosyası dışarıdan değişti (komut satırı, elle düzenleme): kısayollar ve genişletmeler yeniden kaydedilir,
+        listeler yenilenir (seçim kimlikle korunur). Tema ve dil yeniden uygulanmaz, bildirim gösterilmez (pencere yeniden
+        boyanmaz). Tepsiden "Tüm Kısayolları Devre Dışı Bırak" denmişse kısayollar kapalı kalır (yalnızca genişletmeler
+        yüklenir). settings: izleyicinin katı okuduğu ayarlar (dosya yeniden okunmaz; okunamayan dosya burada hiç
+        kurtarılmaz/karantinaya alınmaz). Verilmezse dosya okunur."""
+        if settings is None:
+            settings = self.settings_manager.load_settings()
+        self.hotkey_manager.clear_all()
+        self.hotkey_manager.worker.clear_expansions()
+        self._apply_remote_expand_setting(settings)
+        suspended = getattr(self, 'hotkeys_suspended', False) is True
+        register_saved_items(dict(settings, hotkeys=[]) if suspended else settings, self.hotkey_manager)
+        self.load_hotkeys(settings=settings)
+        self.load_expansions(settings=settings)
+
     def show_notice(self, notice):
         """Sunucudan gelen duyuruyu göster (kullanıcı bu duyuruyu daha önce kapattıysa gösterme)."""
         if self.settings_manager.load_settings().get('dismissed_notice', '') == notice.id:
@@ -4227,6 +4388,12 @@ class MainWindow(QMainWindow):
                     for index, reason in plan['dropped_hotkeys'] + plan['dropped_expansions'])
             if plan['rejected']:
                 info_lines.append(t("import_preview_rejected", self.lang).format(', '.join(plan['rejected'])))
+            foreign = plan.get('dropped_secrets') or []
+            if foreign:   # ham config.json: başka hesapta/bilgisayarda şifrelenmiş gizli değerler (açılamaz, atlanır)
+                info_lines.append(t("import_preview_foreign_secrets", self.lang).format(len(foreign)))
+                detail_lines.extend(
+                    f"✖ #{item['index']} {item['name']}: {t('import_secret_other_account', self.lang)}"
+                    for item in foreign if item.get('reason') == SECRET_FROM_OTHER_ACCOUNT)
             if plan['hotkeys']:
                 preview = build_import_preview(plan['hotkeys'], self.lang)
                 risky = preview['risky']
@@ -4242,7 +4409,7 @@ class MainWindow(QMainWindow):
                 info_lines.append(t("import_preview_update_url", self.lang).format(plan['updates']['update_url']))
             
             box = MessageBox(self)
-            box.setIcon(MessageBox.Icon.Warning if (risky or skipped) else MessageBox.Icon.Question)
+            box.setIcon(MessageBox.Icon.Warning if (risky or skipped or foreign) else MessageBox.Icon.Question)
             box.setWindowTitle(t("import_confirm_title", self.lang))
             box.setText(t("import_confirm_detail", self.lang).format(', '.join(selected_items_turkish)))
             if info_lines:

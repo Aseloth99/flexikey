@@ -24,6 +24,12 @@ def _tektik():
 
 
 def main() -> int:
+    # Komut satırı (--cli; betikler ve yapay zekâ için) HER ŞEYDEN ÖNCE: pencere, tepsi, klavye kancası, tek kopya
+    # kilidi, Katılımsız kurulum ve güncelleme yok; Qt hiç yüklenmez (bkz. src/cli.py). Açık FlexiKey'e dokunmaz.
+    if len(sys.argv) > 1 and sys.argv[1] == "--cli":
+        from src import cli
+        return cli.main(sys.argv[2:])
+
     from src.utils.crashlog import install_crash_log
     install_crash_log()
 

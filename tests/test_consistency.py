@@ -571,10 +571,13 @@ class CardMenuTests(_Base):
                 menu = self._menu(prefix, 1)
                 for text in ("Düzenle", "Aktif Yap", "Kopyala", "Sil"):
                     self._action(menu, text).trigger()
+                # satır + kartın kimliği (menü açılırken alınır: liste bu arada yeniden yüklense de aynı öğeye gider)
+                key = self.window._shown_key(prefix, 1)
+                self.assertTrue(key)
                 mocks = {"edit": edit, "toggle": toggle, "delete": delete}
-                for key, m in mocks.items():
-                    m.assert_called_once_with(1)
-                copy_item.assert_called_once_with(prefix, 1)
+                for m in mocks.values():
+                    m.assert_called_once_with(1, key=key)
+                copy_item.assert_called_once_with(prefix, 1, key=key)
 
     def test_toggle_hits_the_card_of_the_menu_even_if_another_is_selected(self):
         self.window.hotkeys_list.setCurrentRow(0)

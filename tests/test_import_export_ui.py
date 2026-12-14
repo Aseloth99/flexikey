@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
 import types
 import unittest
@@ -141,6 +142,31 @@ class ImportFlowTests(UiFlowTestCase):
         self.run_import(self.IMPORT)
         self.assertEqual(self.manager.load_settings(), before)
         self.assertEqual(self.window.reloaded, 0)
+
+    @unittest.skipUnless(sys.platform == "win32", "DPAPI is Windows only")
+    def test_a_raw_config_json_secret_is_decrypted_once_or_left_out(self):
+        """Başka bir yerden kopyalanan ham config.json: bu hesabın şifrelediği gizli değer açılıp bir kez şifrelenir;
+        başka hesabınki (açılamaz) şifreli metin değer olarak yazılmasın diye atlanır ve onay penceresinde söylenir."""
+        from src.utils import secret_store
+        from src.utils.locales import t
+
+        own = secret_store.protect("Parola-1")
+        foreign = "dpapi1:" + "QUJD" * 20
+        self.run_import({"expansions": [
+            {"trigger": "/own", "replacement": own, "is_secret": True},
+            {"trigger": "/foreign", "replacement": foreign, "is_secret": True},
+            {"trigger": "/plain", "replacement": "metin"},
+        ]})
+        box = self.boxes[0]
+        self.assertIn(t("import_preview_foreign_secrets", "tr").format(1), box.informativeText())
+        self.assertIn("/foreign", box.detailedText())
+        self.assertNotIn("QUJD", box.detailedText() + box.informativeText())
+        self.assertEqual(box.icon(), MessageBox.Icon.Warning)
+        stored = self.manager.load_settings()["expansions"]
+        self.assertEqual([(e["trigger"], e["replacement"]) for e in stored], [("/own", "Parola-1"), ("/plain", "metin")])
+        with open(self.manager.settings_file, encoding="utf-8") as handle:
+            raw = json.load(handle)["expansions"][0]["replacement"]
+        self.assertEqual(secret_store.unprotect(raw), "Parola-1", "encrypted once, not twice")
 
     def test_safe_import_uses_question_icon_without_risk_text(self):
         self.run_import({"hotkeys": [{"shortcut": "Ctrl+1", "action_type": "text", "action_value": "a"}]})

@@ -8,12 +8,22 @@ Güvenlik/dayanıklılık kuralları:
     ayrılır, varsa ``.bak``'tan geri yüklenir, yoksa varsayılana dönülür ve kullanıcıya
     gösterilebilecek bir uyarı biriktirilir (``pop_warnings``).
   * Yükle-değiştir-kaydet dizileri ``transaction()`` ile tek (süreç genelinde paylaşılan)
-    RLock altında yapılır.
+    RLock altında yapılır; Windows'ta ayrıca süreçler arası adlı mutex altında (açık pencere ile komut satırı
+    aynı anda yazarsa biri ötekinin değişikliğini ezmez).
   * Şemaya uymayan kısayol/genişletme kayıtları atlanır (tek bozuk kayıt hepsini öldürmez).
+  * Dosyanın başka bir süreçten (komut satırı, elle düzenleme) değiştiği ``consume_external_change()`` ile anlaşılır:
+    açık pencere bunu düzenli sorar ve listeyi/kısayolları yeniden yükler.
+  * Komut satırı ``load_settings_strict()`` / ``transaction(strict=True)`` kullanır: okunamayan ya da bozuk dosyada
+    yedeğe/varsayılana dönülüp üzerine yazılmaz, hata verilir. Süreçler arası kilit alınamazsa da yazılmaz ('busy');
+    şifrelenemeyen gizli değer de düz metin yazılmaz (SecretNotSealed). İlk değişiklikten önce günün bir kopyası
+    (``config.json.daily.bak``) saklanır.
+  * Açık pencerenin izleyicisi dış değişikliği ``read_external_change()`` ile katı okur: bozuk/okunamayan dosyada
+    yedeğe dönülmez, karantinaya alınmaz ve değişiklik tüketilmez (bir sonraki tur yeniden dener).
 """
 
 import copy
 import glob
+import hashlib
 import json
 import os
 import shutil
@@ -114,6 +124,139 @@ class _CorruptConfig(Exception):
     """Dosya okundu ama içeriği geçerli bir ayar sözlüğü değil."""
 
 
+class SettingsUnavailable(Exception):
+    """Katı yükleme/yazma (komut satırı, izleyici): ayar dosyası yok, okunamıyor, bozuk ya da başka bir FlexiKey süreci
+    onu kilitli tutuyor. reason: 'missing' | 'unreadable' | 'corrupt' | 'busy'; detail: yol ya da hata metni."""
+
+    def __init__(self, reason: str, detail: str = ''):
+        super().__init__(f"{reason}: {detail}" if detail else reason)
+        self.reason = reason
+        self.detail = detail
+        self.signature: Any = None   # izleyici: okunamayan dosyanın imzası (aynı bozuk hal için tek uyarı)
+
+
+class SecretNotSealed(Exception):
+    """Katı yazma: işaretli bir gizli değer bu sistemde şifrelenemedi; düz metin yazılmaz, hiçbir şey kaydedilmez."""
+
+
+class _Abort(Exception):
+    """transaction() bloğundan kaydetmeden çıkmak için (iç kullanım)."""
+
+
+def shortcut_key(shortcut: Any) -> str:
+    """Kısayolun karşılaştırma anahtarı: büyük/küçük harf ve boşluk fark etmez (Ctrl+Alt+P = ctrl+alt+p)."""
+    return "".join(str(shortcut or '').split()).casefold()
+
+
+def item_key(kind: str, record: Any) -> str:
+    """Kaydın kimliği: kısayolda normalleştirilmiş kısayol, genişletmede tetikleyici (genişletici gibi harfe duyarlı).
+    kind: 'hotkeys' | 'expansions'."""
+    if not isinstance(record, dict):
+        return ''
+    if kind == 'hotkeys':
+        return shortcut_key(record.get('shortcut', ''))
+    return str(record.get('trigger', ''))
+
+
+def _file_signature(path: str) -> Optional[Tuple[int, int, int]]:
+    """Dosyanın o anki kimliği (değişiklik zamanı, boyut, dosya numarası) ya da dosya yoksa None. Atomik kayıt her
+    seferinde yeni bir dosya oluşturduğu için aynı saat dilimindeki iki kayıt da ayırt edilir."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+
+_UNSET = object()
+_SHARED_LOCK_WAIT = 5.0   # süreçler arası kilit için en uzun bekleme (sn); dolarsa kilitsiz sürülür
+_kernel32 = None
+
+
+def _mutex_api():
+    global _kernel32
+    if _kernel32 is None:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        k32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+        k32.CreateMutexW.restype = wintypes.HANDLE
+        k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        k32.WaitForSingleObject.restype = wintypes.DWORD
+        k32.ReleaseMutex.argtypes = [wintypes.HANDLE]
+        k32.ReleaseMutex.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+        _kernel32 = k32
+    return _kernel32
+
+
+def _canonical_path(path: str) -> str:
+    """Aynı dosyanın her yazılışı için aynı metin: kısa (8.3) adlar, bağlantılar ve büyük/küçük harf farkı giderilir."""
+    try:
+        full = os.path.realpath(path)
+    except (OSError, ValueError):
+        full = os.path.abspath(path)
+    return os.path.normcase(full)
+
+
+def shared_lock_name(path: str) -> str:
+    """Ayar dosyasının süreçler arası kilit adı (oturuma özel ad alanı; aynı dosya -> aynı ad, nasıl yazılırsa yazılsın)."""
+    digest = hashlib.sha1(_canonical_path(path).encode('utf-8'), usedforsecurity=False)
+    return "Local\\FlexiKey.settings." + digest.hexdigest()[:20]
+
+
+# Bu iş parçacığında şu an içinde bulunulan kilitler (ad -> alındı mı). İç içe girişte (transaction + _write) ikinci kez
+# beklenmez: dış giriş kilidi aldıysa iç giriş de sahiptir; zaman aşımıyla vazgeçtiyse iç giriş yeniden 5 sn beklemez.
+_held_locks = threading.local()
+
+
+@contextmanager
+def _shared_file_lock(path: str, timeout: Optional[float] = None, required: bool = False) -> Iterator[bool]:
+    """Aynı ayar dosyasını kullanan SÜREÇLER arası kilit (açık pencere ve komut satırı): birinin yükle-değiştir-kaydet
+    dizisi ötekinin kaydını ezmesin. Windows'ta adlı mutex: dosya bırakmaz, sahibi ölürse kendiliğinden düşer, aynı iş
+    parçacığında iç içe alınabilir. En çok `timeout` sn beklenir; alınamazsa pencere kilitsiz sürdürür (asla takılmaz),
+    required=True (komut satırı) ise SettingsUnavailable('busy') yükselir ve hiçbir şey yazılmaz. Diğer sistemlerde
+    yalnızca süreç içi kilit vardır. Verdiği değer: kilit alındı mı."""
+    active = getattr(_held_locks, 'names', None)
+    if active is None:
+        active = _held_locks.names = {}
+    name = shared_lock_name(path)
+    if name in active:   # iç içe giriş: dış girişin sonucu geçerli, yeniden beklenmez
+        if required and not active[name]:
+            raise SettingsUnavailable('busy', path)
+        yield active[name]
+        return
+    handle = None
+    if os.name == 'nt':
+        try:
+            k32 = _mutex_api()
+            handle = k32.CreateMutexW(None, False, name)
+        except Exception:
+            handle = None
+    if not handle:
+        yield False
+        return
+    owned = False
+    try:
+        wait = _SHARED_LOCK_WAIT if timeout is None else timeout
+        owned = k32.WaitForSingleObject(handle, int(wait * 1000)) in (0, 0x80)  # WAIT_OBJECT_0, WAIT_ABANDONED
+        if not owned:
+            if required:
+                log_warning("Ayar dosyası kilidi alınamadı (başka bir FlexiKey süreci meşgul); kaydedilmedi")
+                raise SettingsUnavailable('busy', path)
+            log_warning("Ayar dosyası kilidi alınamadı (başka bir FlexiKey süreci meşgul); kilitsiz sürdürülüyor")
+        active[name] = owned
+        try:
+            yield owned
+        finally:
+            active.pop(name, None)
+    finally:
+        if owned:
+            k32.ReleaseMutex(handle)
+        k32.CloseHandle(handle)
+
+
 def _parse_config_bytes(raw: bytes) -> Dict[str, Any]:
     try:
         data = json.loads(raw.decode('utf-8-sig'))  # Not Defteri'nin BOM'una toleranslı
@@ -154,6 +297,8 @@ def _read_config_file(path: str, attempts: int = 3) -> Dict[str, Any]:
 # yeniden yazılırken olduğu gibi geri konur; değer ise boş görünür.
 SECRET_FLAG = 'is_secret'
 LOCKED_BLOB = 'secret_blob'
+# İçe aktarmada atlanan gizli öğenin nedeni (komut satırında skipped[].reason, pencerede yerelleştirilmiş metin)
+SECRET_FROM_OTHER_ACCOUNT = 'secret_from_another_account'
 
 
 def _secret_slots(settings: Dict[str, Any]) -> Iterator[Tuple[Dict[str, Any], str]]:
@@ -192,9 +337,14 @@ def exportable_records(records: Any, include_secrets: bool) -> List[Dict[str, An
     return out
 
 
-def _seal(settings: Dict[str, Any]) -> Dict[str, Any]:
-    """Diske yazılacak kopya: gizli değerler şifrelenir (bu sistemde şifrelenemiyorsa olduğu gibi kalır)."""
+def _seal(settings: Dict[str, Any], strict: bool = False) -> Dict[str, Any]:
+    """Diske yazılacak kopya: gizli değerler şifrelenir.
+
+    Şifreleme deposu olmayan sistemlerde (Windows dışı) değer belgelendiği gibi olduğu gibi kalır. Windows'ta DPAPI
+    bir değeri şifreleyemezse: pencere (strict=False) kaydı kaybetmemek için değeri olduğu gibi yazar ve günlüğe not
+    düşer; komut satırı (strict=True) SecretNotSealed yükseltir ve hiçbir şey yazılmaz."""
     sealed = copy.deepcopy(settings)
+    failed = 0
     for record, key in _secret_slots(sealed):
         blob = record.pop(LOCKED_BLOB, None)
         if record.get(SECRET_FLAG) is not True:
@@ -204,8 +354,14 @@ def _seal(settings: Dict[str, Any]) -> Dict[str, Any]:
             token = secret_store.protect(value)
             if token:
                 record[key] = token
+            elif secret_store.available():
+                failed += 1
         elif blob:
             record[key] = blob
+    if failed:
+        if strict:
+            raise SecretNotSealed(f"{failed} gizli değer şifrelenemedi")
+        log_warning(f"{failed} gizli değer şifrelenemedi; şifrelenmeden kaydedildi")
     return sealed
 
 
@@ -223,6 +379,20 @@ def _unseal(settings: Dict[str, Any]) -> int:
         else:
             record[key] = plain
     return locked
+
+
+def new_expansion_record(trigger: str, replacement: str, enabled: bool = True, is_rich: bool = False,
+                         is_secret: bool = False) -> Dict[str, Any]:
+    """Yeni genişletme kaydı: pencere ve komut satırı aynı biçimi yazar (gizlilik yalnızca düz metinde)."""
+    expansion = {
+        'trigger': trigger,
+        'replacement': replacement,
+        'enabled': enabled,
+        'is_rich': is_rich
+    }
+    if is_secret and not is_rich:
+        expansion[SECRET_FLAG] = True
+    return expansion
 
 
 def _secret_flag(record: Dict[str, Any], can_be_secret: bool) -> Dict[str, Any]:
@@ -261,6 +431,8 @@ def prepare_import(imported: Any, options: Dict[str, bool]) -> Dict[str, Any]:
       updates            -> ayarlara uygulanacak üst düzey anahtarlar (yalnızca geçerli değerler)
       hotkeys/expansions -> geçerli (temizlenmiş) kayıtlar (seçildiyse)
       dropped_hotkeys/dropped_expansions -> [(indeks, neden), ...]
+      dropped_secrets    -> [{kind, index, name, reason}, ...]: değeri başka bir hesapta/bilgisayarda DPAPI ile
+                            şifrelenmiş gizli öğeler (ham config.json); reason = SECRET_FROM_OTHER_ACCOUNT
       rejected           -> geçersiz olduğu için yoksayılan anahtarlar
     Kayıtlar katı doğrulanır: bilinen eylem türü, boş olmayan değer, doğru tipler.
     """
@@ -270,20 +442,42 @@ def prepare_import(imported: Any, options: Dict[str, bool]) -> Dict[str, Any]:
     plan: Dict[str, Any] = {
         'updates': {}, 'hotkeys': [], 'expansions': [],
         'dropped_hotkeys': [], 'dropped_expansions': [], 'rejected': [],
+        'dropped_secrets': [],
     }
     updates = plan['updates']
 
-    if options.get('hotkeys') and 'hotkeys' in imported:
-        valid, plan['dropped_hotkeys'] = split_valid_records(
-            imported['hotkeys'], validate_hotkey_record, strict=True)
-        plan['hotkeys'] = [_clean_hotkey(r) for r in valid]
-        updates['hotkeys'] = plan['hotkeys']
-
-    if options.get('expansions') and 'expansions' in imported:
-        valid, plan['dropped_expansions'] = split_valid_records(
-            imported['expansions'], validate_expansion_record, strict=True)
-        plan['expansions'] = [_clean_expansion(r) for r in valid]
-        updates['expansions'] = plan['expansions']
+    for kind, validator, clean, value_key, name_key in (
+            ('hotkeys', validate_hotkey_record, _clean_hotkey, 'action_value', 'shortcut'),
+            ('expansions', validate_expansion_record, _clean_expansion, 'replacement', 'trigger')):
+        if not (options.get(kind) and kind in imported):
+            continue
+        records = imported[kind]
+        if not isinstance(records, list):
+            plan['dropped_' + kind] = [(-1, "liste değil")]
+            plan[kind] = updates[kind] = []
+            continue
+        kept: List[Dict[str, Any]] = []
+        for index, record in enumerate(records):
+            reason = validator(record, True)
+            if reason is not None:
+                plan['dropped_' + kind].append((index, reason))
+                continue
+            cleaned = clean(record)
+            value = cleaned.get(value_key)
+            if is_secret_record(cleaned) and secret_store.is_blob(value):
+                # Ham config.json: değer bir hesabın DPAPI ile şifrelediği metin. Bu hesapta açılırsa düz metne çevrilir
+                # (kaydederken bir kez şifrelenir); açılmazsa (başka hesap/bilgisayar) şifreli metin değer olarak
+                # yazılmasın diye öğe atlanır.
+                plain = secret_store.unprotect(value)
+                if not plain:
+                    plan['dropped_secrets'].append({
+                        'kind': kind, 'index': index, 'name': cleaned.get(name_key, ''),
+                        'reason': SECRET_FROM_OTHER_ACCOUNT,
+                    })
+                    continue
+                cleaned[value_key] = plain
+            kept.append(cleaned)
+        plan[kind] = updates[kind] = kept
 
     def accept(key: str, check: Callable[[Any], bool]) -> None:
         if key not in imported:
@@ -379,6 +573,10 @@ class SettingsManager:
     _lock = threading.RLock()
     _pending_warnings: List[Tuple[str, str]] = []
     _seen_warnings: set = set()
+    # Dosyanın bu süreçteki son kendi kaydından / son "dışarıdan değişti mi?" sorusundan kalan imzası (yol -> imza) ve
+    # kendi kaydımızdan hemen önce fark edilen dış değişiklikler (bkz. consume_external_change).
+    _known_signatures: Dict[str, Any] = {}
+    _external_pending: set = set()
 
     def __init__(self, settings_file: str = 'config.json', *, settings_path: Optional[str] = None):
         """settings_path verilirse (test/özel kurulum) doğrudan o dosya kullanılır;
@@ -396,11 +594,16 @@ class SettingsManager:
 
         self.default_settings = copy.deepcopy(DEFAULT_SETTINGS)
         self._quarantine_keys: set = set()
+        # Son yüklemede atlanan geçersiz kayıt ve bu hesapta çözülemeyen gizli değer sayısı (komut satırı bildirir)
+        self.last_load_info: Dict[str, int] = {'invalid_records': 0, 'locked_secrets': 0}
 
     # ------------------------------------------------------------------ yollar / uyarılar
     @property
     def backup_file(self) -> str:
         return self.settings_file + '.bak'
+
+    def _signature_key(self) -> str:
+        return os.path.normcase(self.settings_file)
 
     @classmethod
     def pop_warnings(cls) -> List[Tuple[str, str]]:
@@ -460,6 +663,61 @@ class SettingsManager:
                 return settings
 
             return self._defaults()
+
+    def load_settings_strict(self, quiet: bool = False) -> Dict[str, Any]:
+        """Komut satırının okuması: kullanıcı ayar dosyası olduğu gibi okunur. Yoksa, okunamıyorsa ya da bozuksa
+        SettingsUnavailable; tohum, yedek ya da varsayılan KULLANILMAZ ve dosyaya dokunulmaz (kurtarmayı uygulama
+        açılırken kendisi yapar). quiet=True: salt okuma, geçersiz kayıtlar için uyarı ve yedek kopya yok."""
+        with self._lock:
+            path = self.settings_file
+            if not os.path.isfile(path):
+                raise SettingsUnavailable('missing', path)
+            try:
+                data = _read_config_file(path)
+            except _CorruptConfig as exc:
+                raise SettingsUnavailable('corrupt', str(exc)) from None
+            except OSError as exc:
+                raise SettingsUnavailable('unreadable', str(exc)) from None
+            return self._normalize(data, path, quiet=quiet)
+
+    def consume_external_change(self) -> bool:
+        """Ayar dosyası bu sürecin dışından (komut satırı, elle düzenleme) değişti mi? Bu sürecin son kendi kaydından ya
+        da son sorudan beri bakılır; ilk soru yalnızca başlangıç noktasını kaydeder (False). Kendi kaydımızdan hemen önce
+        fark edilen dış değişiklik de sayılır (kayıt onu içerse de kısayollar henüz yüklenmedi). Uygulama açılışta
+        başlangıç noktasını bununla alır; izleyicinin her turu read_external_change'i kullanır (değişikliği yalnızca
+        dosya okunabildiyse tüketir)."""
+        key = self._signature_key()
+        with self._lock:
+            current = _file_signature(self.settings_file)
+            known = self._known_signatures.get(key, _UNSET)
+            pending = key in self._external_pending
+            self._external_pending.discard(key)
+            self._known_signatures[key] = current
+            return pending or (known is not _UNSET and current != known)
+
+    def read_external_change(self) -> Optional[Dict[str, Any]]:
+        """Açık pencerenin izleyicisi: dosya bu sürecin dışından değiştiyse onu KATI ve sessiz okur (bkz.
+        load_settings_strict) ve ayarları döndürür; değişiklik yoksa None. Değişiklik yalnızca okuma başarılı olunca
+        tüketilir. Dosya yoksa, okunamıyorsa (kilit) ya da bozuksa (elle düzenlemede yazım hatası, yarım yazılmış dosya)
+        SettingsUnavailable yükselir (``signature``: o anki imza); yedeğe dönülmez, karantinaya alınmaz, dosyaya
+        dokunulmaz ve imza tüketilmez: bir sonraki tur yeniden dener. İlk soru yalnızca başlangıç noktasını kaydeder."""
+        key = self._signature_key()
+        with self._lock:
+            current = _file_signature(self.settings_file)   # okumadan ÖNCE: arada gelen yazma bir sonraki turda görünür
+            known = self._known_signatures.get(key, _UNSET)
+            if known is _UNSET:
+                self._known_signatures[key] = current
+                return None
+            if key not in self._external_pending and current == known:
+                return None
+            try:
+                settings = self.load_settings_strict(quiet=True)
+            except SettingsUnavailable as exc:
+                exc.signature = current
+                raise
+            self._external_pending.discard(key)
+            self._known_signatures[key] = current
+            return settings
 
     def _load_user_file(self) -> Dict[str, Any]:
         path = self.settings_file
@@ -559,6 +817,7 @@ class SettingsManager:
             settings[key] = valid
 
         locked = _unseal(settings)
+        self.last_load_info = {'invalid_records': dropped_total, 'locked_secrets': locked}
         if locked and not quiet:
             self._warn('secret_locked', str(locked))
 
@@ -569,13 +828,23 @@ class SettingsManager:
         return settings
 
     # ------------------------------------------------------------------ kaydetme
-    def _write(self, settings: Dict[str, Any]) -> None:
-        # Önce bellekte serileştir: serileştirme hatası mevcut dosyaya hiç dokunmaz.
-        payload = json.dumps(_seal(settings), indent=4, ensure_ascii=False).encode('utf-8')
-        atomic_write_bytes(
-            self.settings_file, payload,
-            backup_path=self.backup_file, backup_validator=_is_valid_config_bytes,
-        )
+    def _write(self, settings: Dict[str, Any], strict: bool = False) -> None:
+        """strict=True (komut satırı): kilit şart, şifrelenemeyen gizli değer düz yazılmaz, günün ilk kaydından önce
+        günlük kopya alınır."""
+        # Önce bellekte serileştir: serileştirme (ve katı kipte şifreleme) hatası mevcut dosyaya hiç dokunmaz.
+        payload = json.dumps(_seal(settings, strict=strict), indent=4, ensure_ascii=False).encode('utf-8')
+        key = self._signature_key()
+        with self._lock, _shared_file_lock(self.settings_file, required=strict):
+            known = self._known_signatures.get(key, _UNSET)
+            if known is not _UNSET and _file_signature(self.settings_file) != known:
+                self._external_pending.add(key)   # dosya dışarıdan değişmişti: açık pencere yine de yeniden yüklesin
+            if strict:
+                self._keep_daily_copy()
+            atomic_write_bytes(
+                self.settings_file, payload,
+                backup_path=self.backup_file, backup_validator=_is_valid_config_bytes,
+            )
+            self._known_signatures[key] = _file_signature(self.settings_file)
 
     def save_settings(self, settings: Dict[str, Any]) -> bool:
         """Ayarları kullanıcı dizinine atomik olarak kaydet (uygulama klasörüne yazılmaz)."""
@@ -592,16 +861,47 @@ class SettingsManager:
                 return False
 
     @contextmanager
-    def transaction(self) -> Iterator[Dict[str, Any]]:
-        """Yükle-değiştir-kaydet dizisini kilit altında yapar; blok hatasız biterse kaydeder.
+    def transaction(self, *, strict: bool = False) -> Iterator[Dict[str, Any]]:
+        """Yükle-değiştir-kaydet dizisini kilit altında yapar; blok hatasız biterse kaydeder. Kilit süreçler arasıdır
+        da: açık pencere ile komut satırı aynı anda yazarsa biri ötekinin değişikliğini ezmez.
 
             with settings_manager.transaction() as settings:
                 settings['theme'] = 'dark'
+
+        strict=True (komut satırı): dosya yoksa, okunamıyorsa ya da bozuksa ya da süreçler arası kilit beklenen sürede
+        alınamazsa ('busy') blok çalışmadan SettingsUnavailable (yedekten ya da varsayılandan devam edilip, ya da kilitsiz
+        üzerine yazılmaz); gizli bir değer şifrelenemezse SecretNotSealed, kayıt başarısızsa OSError yükselir (sessizce
+        geçilmez). Kayıttan önce, o gün henüz alınmadıysa dosyanın bir kopyası ``config.json.daily.bak`` olarak saklanır.
         """
-        with self._lock:
-            settings = self.load_settings()
+        with self._lock, _shared_file_lock(self.settings_file, required=strict):
+            settings = self.load_settings_strict() if strict else self.load_settings()
             yield settings
-            self.save_settings(settings)
+            if strict:
+                self._write(settings, strict=True)
+            else:
+                self.save_settings(settings)
+
+    @property
+    def daily_backup_file(self) -> str:
+        return self.settings_file + '.daily.bak'
+
+    def _keep_daily_copy(self) -> None:
+        """Komut satırı yazmadan önce: bugün henüz alınmadıysa geçerli dosyanın bir kopyası (tek kopya; ertesi günün ilk
+        değişikliği onu yeniler). ``.bak`` yalnızca bir kayıt geriye gider; bir ajanın art arda yaptığı değişikliklerden
+        önce de geri dönülebilsin. Kopya alınamaması kaydı engellemez."""
+        daily = self.daily_backup_file
+        try:
+            try:
+                if time.localtime(os.stat(daily).st_mtime)[:3] == time.localtime()[:3]:
+                    return
+            except FileNotFoundError:
+                pass
+            with open(self.settings_file, 'rb') as handle:
+                raw = handle.read()
+            if _is_valid_config_bytes(raw):
+                atomic_write_bytes(daily, raw)
+        except OSError as exc:
+            log_warning(f"Günlük ayar yedeği alınamadı: {exc}")
 
     def update(self, **values: Any) -> None:
         """Birkaç üst düzey anahtarı tek işlemde güncelle."""
@@ -629,36 +929,49 @@ class SettingsManager:
         with self.transaction() as settings:
             settings['hotkeys'] = [h for h in settings['hotkeys'] if h['shortcut'] != shortcut]
 
-    def update_hotkey(self, old_shortcut: str, new_hotkey: Dict[str, Any]):
-        """Mevcut kısayolu güncelle"""
-        with self.transaction() as settings:
-            for i, h in enumerate(settings['hotkeys']):
-                if h['shortcut'] == old_shortcut:
-                    settings['hotkeys'][i] = new_hotkey
-                    break
+    def update_hotkey(self, old_shortcut: str, new_hotkey: Dict[str, Any]) -> bool:
+        """Mevcut kısayolu güncelle. Kayıt bu arada (ör. komut satırından) silindiyse hiçbir şey kaydedilmez: False."""
+        return self._replace('hotkeys', 'shortcut', old_shortcut, new_hotkey)
 
-    def move_hotkey(self, old_index: int, new_index: int):
-        """Kısayolun listedeki yerini değiştir (sürükleyerek sıralama)"""
-        self._move('hotkeys', old_index, new_index)
+    def _replace(self, kind: str, field: str, old_value: str, new_record: Dict[str, Any]) -> bool:
+        try:
+            with self.transaction() as settings:
+                items = settings[kind]
+                for i, record in enumerate(items):
+                    if record.get(field) == old_value:
+                        items[i] = new_record
+                        break
+                else:
+                    raise _Abort()
+        except _Abort:
+            return False
+        return True
 
-    def _move(self, key: str, old_index: int, new_index: int):
-        with self.transaction() as settings:
-            items = settings[key]
-            if old_index != new_index and 0 <= old_index < len(items) and 0 <= new_index < len(items):
+    def move_hotkey(self, old_index: int, new_index: int, expect: Optional[Tuple[str, str]] = None) -> bool:
+        """Kısayolun listedeki yerini değiştir (sürükleyerek sıralama). Bkz. _move."""
+        return self._move('hotkeys', old_index, new_index, expect)
+
+    def _move(self, key: str, old_index: int, new_index: int, expect: Optional[Tuple[str, str]] = None) -> bool:
+        """old_index'teki kaydı new_index'e taşır; taşındıysa True. expect=(taşınan kaydın, hedefteki kaydın item_key'i):
+        pencerenin gösterdiği liste dosyadakiyle uyuşmuyorsa (bu arada komut satırı değiştirdi) dokunulmaz ve
+        kaydedilmez."""
+        try:
+            with self.transaction() as settings:
+                items = settings[key]
+                if not (old_index != new_index and 0 <= old_index < len(items) and 0 <= new_index < len(items)):
+                    raise _Abort()
+                if expect is not None and (item_key(key, items[old_index]), item_key(key, items[new_index])) != tuple(expect):
+                    raise _Abort()
                 items.insert(new_index, items.pop(old_index))
+        except _Abort:
+            return False
+        return True
 
     # ------------------------------------------------------------------ genişletmeler
     def add_expansion(self, trigger: str, replacement: str, enabled: bool = True, is_rich: bool = False,
                       is_secret: bool = False):
         """Yeni metin genişletme ekle"""
-        expansion = {
-            'trigger': trigger,
-            'replacement': replacement,
-            'enabled': enabled,
-            'is_rich': is_rich
-        }
-        if is_secret and not is_rich:
-            expansion[SECRET_FLAG] = True
+        expansion = new_expansion_record(trigger, replacement, enabled, is_rich, is_secret)
         with self.transaction() as settings:
             settings['expansions'].append(expansion)
 
@@ -667,17 +980,13 @@ class SettingsManager:
         with self.transaction() as settings:
             settings['expansions'] = [e for e in settings['expansions'] if e['trigger'] != trigger]
 
-    def update_expansion(self, old_trigger: str, new_expansion: Dict[str, Any]):
-        """Mevcut metin genişletmeyi güncelle"""
-        with self.transaction() as settings:
-            for i, e in enumerate(settings['expansions']):
-                if e['trigger'] == old_trigger:
-                    settings['expansions'][i] = new_expansion
-                    break
+    def update_expansion(self, old_trigger: str, new_expansion: Dict[str, Any]) -> bool:
+        """Mevcut metin genişletmeyi güncelle. Kayıt bu arada silindiyse hiçbir şey kaydedilmez: False."""
+        return self._replace('expansions', 'trigger', old_trigger, new_expansion)
 
-    def move_expansion(self, old_index: int, new_index: int):
-        """Metin genişletmenin listedeki yerini değiştir (sürükleyerek sıralama)"""
-        self._move('expansions', old_index, new_index)
+    def move_expansion(self, old_index: int, new_index: int, expect: Optional[Tuple[str, str]] = None) -> bool:
+        """Metin genişletmenin listedeki yerini değiştir (sürükleyerek sıralama). Bkz. _move."""
+        return self._move('expansions', old_index, new_index, expect)
 
     # ------------------------------------------------------------------ basit ayarlar
     def set_theme(self, theme: str):

@@ -11,6 +11,7 @@ import os
 import tempfile
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import _support  # noqa: F401  (proje kökü + offscreen)
@@ -517,6 +518,190 @@ class TitleDragTests(_Window):
             self._mouse(QEvent.Type.MouseMove, start + QPoint(50, 20))
             self._mouse(QEvent.Type.MouseButtonRelease, start + QPoint(50, 20), held=False)
         self.assertEqual(self.window.pos(), before + QPoint(50, 20))
+
+
+class ExternalChangeTests(_Window):
+    """Komut satırı (`--cli`) ayar dosyasını değiştirince açık pencere — izleyicinin çağırdığı reload_items ile — listeyi
+    ve kısayolları yeniler. Liste henüz yeniden yüklenmeden (izleyici en geç bir saniye sonra döner; açık menü ya da
+    diyalog sırasında da dönebilir) yapılan eylemler satır numarasıyla değil gösterilen kartın kimliğiyle (tetikleyici /
+    normalleştirilmiş kısayol) çalışır: eski satır numarası artık başka bir öğeyi gösterse de doğru öğeye gider, öğe
+    silindiyse hiçbir şey yapılmaz ("item_gone" uyarısı, liste yenilenir) ve hiçbir yuvadan IndexError kaçmaz."""
+
+    def _cli(self, *argv):
+        from src import cli
+        from src.utils.cli_io import ListWriter
+
+        writer = ListWriter()
+        self.assertEqual(cli.main(list(argv), writer=writer), 0, writer.lines)
+        return writer.lines[-1]
+
+    def _shown(self, listing):
+        return [listing.card_at(i)._kbd_full for i in range(listing.count())]
+
+    def _stale(self, expansions, *removed):
+        """Liste `expansions`'ı gösterirken komut satırı `removed` tetikleyicilerini siler; liste YENİLENMEZ."""
+        self._set(expansions=[_exp(trigger) for trigger in expansions])
+        for trigger in removed:
+            self._cli("remove", "--id", f"expansion:{trigger}")
+        self.assertEqual(self._shown(self.window.expansions_list), list(expansions), "still the old list")
+
+    def _stored(self, kind="expansions", field="trigger"):
+        return [r[field] for r in self.settings.load_settings()[kind]]
+
+    def test_cli_changes_appear_in_the_open_window(self):
+        """Yeniden yüklemeden SONRA satır numaraları yeni listeye göredir (satır 0 artık /b)."""
+        self._set(expansions=[_exp("/a"), _exp("/b")])
+        self.assertEqual(self.settings.settings_file, os.path.join(os.environ["APPDATA"], "FlexiKey", "config.json"))
+        self._cli("add-expansion", "--trigger", "/cli", "--text", SECRET, "--secret")
+        self._cli("remove", "--id", "expansion:/a")
+        self.window.reload_items()
+        self.qapp.processEvents()
+        lst = self.window.expansions_list
+        self.assertEqual([lst.card_at(i)._kbd_full for i in range(lst.count())], ["/b", "/cli"])
+        self.assertNotIn(SECRET, lst.card_at(1)._secondary_full, "the window masks it as well")
+        worker = self.window.hotkey_manager.worker
+        self.assertEqual(sorted(worker.expansions), ["/b", "/cli"])
+        self.window.delete_expansion(0)   # satır 0 artık /b
+        self.assertEqual([e["trigger"] for e in self.settings.load_settings()["expansions"]], ["/cli"])
+
+    def test_stale_rows_act_on_the_card_that_is_shown(self):
+        self._stale(["/a", "/b", "/c", "/d"], "/a")
+        self.window.toggle_expansion(1)          # gösterilen satır 1 = /b (dosyada artık satır 0; eskiden /c değişirdi)
+        enabled = {e["trigger"]: e["enabled"] for e in self.settings.load_settings()["expansions"]}
+        self.assertEqual(enabled, {"/b": False, "/c": True, "/d": True})
+        self.assertEqual(self._shown(self.window.expansions_list), ["/b", "/c", "/d"], "reloaded")
+        self.assertEqual(self.window.expansions_list.selected_index(), 0, "the toggled item stays selected")
+
+        self._stale(["/a", "/b", "/c"], "/a", "/b")
+        self.window.delete_expansion(1)          # gösterilen /b silinmiş: dosyadaki satır 1 YOK (eskiden IndexError)
+        self.assertEqual(self._stored(), ["/c"], "nothing else is deleted")
+        self._stale(["/a", "/b", "/c"], "/a")
+        self.window.expansions_list.setCurrentRow(2)
+        self.window.delete_expansion()           # araç çubuğu / Delete tuşu: seçili kart /c
+        self.assertEqual(self._stored(), ["/b"])
+
+        self._stale(["/a", "/b"], "/a")
+        edited = {"trigger": "/b", "replacement": "yeni metin", "enabled": True, "is_rich": False}
+        with mock.patch.object(mw, "ExpansionDialog") as dialog:
+            dialog.return_value.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.return_value.get_data.return_value = edited
+            self.window.edit_expansion(1)
+        self.assertEqual(dialog.call_args.args[1]["trigger"], "/b", "the dialog shows the card that was double-clicked")
+        self.assertEqual([(e["trigger"], e["replacement"]) for e in self.settings.load_settings()["expansions"]],
+                         [("/b", "yeni metin")])
+
+    def test_an_item_removed_meanwhile_is_left_alone_with_a_short_notice(self):
+        texts = []
+        self.window.tabs.setCurrentIndex(1)
+        with mock.patch.object(self.window, "show_toast",
+                               side_effect=lambda text, kind="success", *a, **k: (texts.append((kind, text)), True)[1]):
+            for act in (lambda: self.window.toggle_expansion(0), lambda: self.window.delete_expansion(0),
+                        lambda: self.window.copy_item("exp", 0), lambda: self.window.card_menu("exp", 0)):
+                self._stale(["/a", "/b"], "/a")
+                before = Path(self.settings.settings_file).read_bytes()
+                self.assertIn(act(), (None, False))
+                self.assertEqual(Path(self.settings.settings_file).read_bytes(), before, "nothing is saved")
+                self.assertEqual(self._shown(self.window.expansions_list), ["/b"], "the list is refreshed")
+            self._stale(["/a", "/b"], "/a")
+            with mock.patch.object(mw, "ExpansionDialog", side_effect=AssertionError("no dialog")):
+                self.window.edit_expansion(0)
+        self.assertEqual(len(texts), 5)
+        for kind, text in texts:
+            self.assertEqual((kind, text), ("error", t("item_gone", "tr").format("/a")))
+        for act in (self.window.toggle_expansion, self.window.delete_expansion, self.window.edit_expansion):
+            self._stale(["/a", "/b"], "/a", "/b")
+            act(1)                               # hiçbir satır yok: IndexError kaçmaz
+        self.assertEqual(self._stored(), [])
+
+    def test_a_card_menu_acts_on_its_own_card_even_after_a_reload(self):
+        self._set(expansions=[_exp("/a"), _exp("/b", "bee"), _exp("/c", "cee")])
+        menu = self.window.card_menu("exp", 1)   # /b'nin menüsü
+        self.addCleanup(menu.deleteLater)
+        self._cli("remove", "--id", "expansion:/a")
+        self.window.reload_items()               # izleyici menü açıkken döndü: satır 1 artık /c
+        self.assertEqual(self._shown(self.window.expansions_list), ["/b", "/c"])
+        actions = {a.text(): a for a in menu.actions() if not a.isSeparator()}
+        actions["Pasif Yap"].trigger()
+        enabled = {e["trigger"]: e["enabled"] for e in self.settings.load_settings()["expansions"]}
+        self.assertEqual(enabled, {"/b": False, "/c": True})
+        actions["Kopyala"].trigger()
+        self.assertEqual(QApplication.clipboard().text(), "bee")
+        actions["Sil"].trigger()
+        self.assertEqual(self._stored(), ["/c"])
+
+    def test_stale_hotkey_rows_use_the_normalised_shortcut(self):
+        self._set(hotkeys=[_hk("Ctrl+Alt+1"), _hk("Ctrl + Alt + 2", enabled=True)])
+        self._cli("remove", "--id", "hotkey:ctrl+alt+1")
+        with mock.patch.object(self.window.hotkey_manager, "remove_hotkey") as unregister:
+            self.window.toggle_hotkey(1)
+        unregister.assert_called_once_with("Ctrl + Alt + 2")
+        self.assertEqual([(h["shortcut"], h["enabled"]) for h in self.settings.load_settings()["hotkeys"]],
+                         [("Ctrl + Alt + 2", False)])
+        self.assertEqual(self.window._shown_key("hotkey", 0), "ctrl+alt+2")
+
+    def test_selection_follows_the_item_when_the_list_is_reloaded(self):
+        self._set(expansions=[_exp("/a"), _exp("/b"), _exp("/c")])
+        self.window.expansions_list.setCurrentRow(1)   # /b
+        self._cli("remove", "--id", "expansion:/a")
+        self.window.reload_items()
+        self.assertEqual(self.window.expansions_list.selected_index(), 0, "still /b, not the new row 1 (/c)")
+        self._cli("remove", "--id", "expansion:/b")
+        self.window.reload_items()
+        self.assertEqual(self._shown(self.window.expansions_list), ["/c"])
+        self.assertEqual(self.window.expansions_list.selected_index(), 0)
+
+    def _edit_while_the_cli_removes(self, prefix, cli_id, new_data):
+        edit = self.window.edit_hotkey if prefix == "hotkey" else self.window.edit_expansion
+        manager = self.window.hotkey_manager
+        texts = []
+
+        def accept_after_the_cli_removed_it():
+            self._cli("remove", "--id", cli_id)   # diyalog açıkken komut satırı öğeyi sildi
+            return QDialog.DialogCode.Accepted
+
+        with mock.patch.object(mw, "HotkeyDialog" if prefix == "hotkey" else "ExpansionDialog") as dialog, \
+                mock.patch.object(manager, "add_hotkey") as add_hotkey, \
+                mock.patch.object(manager, "add_expansion") as add_expansion, \
+                mock.patch.object(self.window, "show_toast",
+                                  side_effect=lambda text, kind="success", *a, **k: (texts.append((kind, text)), True)[1]):
+            dialog.return_value.exec.side_effect = accept_after_the_cli_removed_it
+            dialog.return_value.get_data.return_value = new_data
+            edit(0)
+        dialog.assert_called_once()
+        add_hotkey.assert_not_called()
+        add_expansion.assert_not_called()
+        return texts
+
+    def test_an_edit_dialog_whose_item_was_removed_meanwhile_saves_nothing(self):
+        self._set(expansions=[_exp("/a"), _exp("/b")])
+        texts = self._edit_while_the_cli_removes(
+            "exp", "expansion:/a", {"trigger": "/yeni", "replacement": "x", "enabled": True, "is_rich": False})
+        self.assertEqual(self._stored(), ["/b"], "the edit is not saved and does not come back")
+        self.assertEqual(texts, [("error", t("edit_conflict", "tr").format("/a"))])
+        self.assertEqual(self._shown(self.window.expansions_list), ["/b"], "reloaded")
+        self.assertTrue(self.settings.update_expansion("/b", _exp("/b", "y")))
+        self.assertFalse(self.settings.update_expansion("/yok", _exp("/yok")))
+
+        self._set(hotkeys=[_hk("Ctrl+Alt+1"), _hk("Ctrl+Alt+2")])
+        texts = self._edit_while_the_cli_removes(
+            "hotkey", "hotkey:ctrl+alt+1",
+            {"shortcut": "Ctrl+Alt+9", "action_type": "text", "action_value": "x", "enabled": True, "is_rich": False})
+        self.assertEqual(self._stored("hotkeys", "shortcut"), ["Ctrl+Alt+2"])
+        self.assertEqual(texts, [("error", t("edit_conflict", "tr").format("Ctrl + Alt + 1"))])
+
+    def test_suspended_hotkeys_stay_off_after_a_cli_change(self):
+        self._set(hotkeys=[_hk("ctrl+alt+1")])
+        manager = self.window.hotkey_manager
+        self.window.reload_items()
+        self.assertEqual(sorted(manager.worker.hotkeys), ["ctrl+alt+1"])
+        manager.clear_all()
+        self.window.hotkeys_suspended = True
+        self.addCleanup(setattr, self.window, "hotkeys_suspended", False)
+        self._cli("add-expansion", "--trigger", "/x", "--text", "y")
+        self.window.reload_items()
+        self.assertEqual(manager.worker.hotkeys, {})
+        self.assertIn("/x", manager.worker.expansions)
+        self.assertEqual(self.window.hotkeys_list.count(), 1, "the list still shows the hotkey")
 
 
 if __name__ == "__main__":

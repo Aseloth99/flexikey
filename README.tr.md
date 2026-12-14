@@ -158,6 +158,33 @@ FlexiKey günde bir kez `https://macik.com.tr/api/updates/check` adresini denetl
 Sunucu ayrıca bir duyuru gönderebilir. Pencerenin üstünde düz metin olarak tek satır çıkar, kapatma düğmesiyle kapatılır ve
 kapatıldıktan sonra yeniden gösterilmez.
 
+## Komut satırı (betikler ve yapay zekâ için)
+
+`FlexiKey.exe --cli <komut> [seçenekler]` kısayolları ve metin genişletmeleri listeler, ekler, siler, dışa ve içe aktarır; pencere açılmaz, tepsi simgesi, bildirim ve güncelleme denetimi yoktur. Klavye kancası kurmaz, kısayol kaydetmez, metin yazmaz ve panoya dokunmaz. FlexiKey açıkken de çalışır. Kaynaktan: `python main.py --cli <komut>`.
+
+stdout'taki her satır tek bir JSON nesnesidir: ilerleme satırları `{"event":"progress",...}` ve en sonda tek bir sonuç, `{"ok":true,...}` ya da `{"ok":false,"error":{"code":"...","message":"..."}}`. Anahtarlar İngilizcedir. Çıkış kodları: `0` başarılı, `1` iş başarısız, `2` yanlış komut, seçenek ya da değer. `--result DOSYA` sonucu ayrıca bir JSON dosyasına yazar.
+
+| Komut | Ne yapar |
+| --- | --- |
+| `list` | Kısayollar ve genişletmeler; `id`, `enabled` ve metinleri ya da eylemleriyle. `--kind expansions` ya da `--kind hotkeys` yalnızca bir türü listeler |
+| `add-expansion --trigger METİN --text METİN` | Metin genişletme ekler. `--text-stdin` metni stdin'den okur; `--secret` onu gizli öğe olarak kaydeder (şifreli, hiç gösterilmez) |
+| `remove --id ID` | `list` çıktısındaki `id` ile (`expansion:<tetikleyici>` ya da `hotkey:<kısayol>`) bir kısayolu ya da genişletmeyi siler |
+| `export --out DOSYA` | Kısayolları ve genişletmeleri gizli öğeler olmadan bir FlexiKey dışa aktarma dosyasına yazar |
+| `import DOSYA` | Dışa aktarma dosyasındaki, henüz olmayan kısayol ve genişletmeleri ekler. `--allow-risky` program başlatan, dosya açan, özel komut çalıştıran ya da bilgisayarı kapatan, yeniden başlatan, oturumu kapatan veya geri dönüşüm kutusunu boşaltan kısayolları da alır |
+| `status` | FlexiKey'in açık olup olmadığı, ayar dosyası ve kaç kısayol, genişletme ve gizli öğe olduğu |
+| `help [komut]` | Tüm komutlar, seçenekler ve örnekler (JSON) |
+| `version` | Uygulama sürümü |
+
+```powershell
+PS> .\FlexiKey.exe --cli add-expansion --trigger /imza --text "Saygılarımla" | ConvertFrom-Json | Select-Object ok
+   ok
+   --
+ True
+PS> Get-Content parola.txt | .\FlexiKey.exe --cli add-expansion --trigger /pw --secret --text-stdin
+```
+
+Gizli değerler hiçbir çıktıda görünmez: `list` pencerenin maskesini `"secret": true` ile gösterir (bu Windows hesabı değeri çözemiyorsa `"locked": true` da), `export` gizli öğeleri yazmaz. `--secret` metni pencerede olduğu gibi bu Windows hesabına göre şifreli kaydeder. Gizli değerler için `--text-stdin` kullanın, çünkü `--text` değeri süreç listesinde ve kabuk geçmişinde görünür. Değişiklikler pencerede olduğu gibi atomik olarak ve yedekle kaydedilir. Açık FlexiKey bunları yaklaşık bir saniye içinde fark eder, kısayollarını ve genişletmelerini yeniden yükler. Kısayollar tepsiden kapatıldıysa kapalı kalır. `add-expansion` var olan bir tetikleyiciyi değiştirmez (`trigger_exists`); önce silin. `import` var olan girdileri korur (`skipped[].reason` = `exists`), bozuk girdileri `invalid` içinde bildirir ve dosyadaki tema gibi diğer ayarları almaz. FlexiKey bu Windows hesabında hiç açılmadıysa ya da ayar dosyası okunamıyorsa hiçbir şey değişmez (`settings_not_initialized`, `settings_unreadable` ya da `settings_corrupt`); FlexiKey'i bir kez açmak dosyayı oluşturur ya da onarır. stdout'taki ASCII dışı karakterler `\uXXXX` kaçışıyla yazılır; Windows PowerShell 5.1 de doğru okur. Orada `--text-stdin` için önce `$OutputEncoding = [Text.UTF8Encoding]::new($false)` çalıştırın. Git Bash'te `/` ile başlayan tetikleyiciyi `//imza` diye yazın. `cmd.exe`'de kabuğun sonucu beklemesi için `start /wait` kullanın ya da çıktıyı bir boruya verin.
+
 ## Mimari
 
 ```mermaid
@@ -186,6 +213,7 @@ flexikey/
 ├── docs/images/               README görselleri
 ├── src/
 │   ├── app.py                 FlexiKeyApp: tek kopya, yöneticiler, güncelleme akışı
+│   ├── cli.py                 komut satırı (--cli): list, add-expansion, remove, export, import, status
 │   ├── core/                  girdi ve eylemler (pencere kodu yok)
 │   ├── gui/                   pencereler, tepsi, iletişim kutuları
 │   └── utils/                 ayarlar, tema, çeviriler, güncelleme, platform yardımcıları
@@ -203,7 +231,8 @@ flexikey/
 | `gui/main_window.py` | Ana pencere, kısayol ve genişletme düzenleyicileri, ayarlar penceresi, içe ve dışa aktarma. |
 | `gui/tray_manager.py`, `gui/notice_bar.py`, `gui/update_dialog.py` | Tepsi simgesi ve menüsü, duyuru satırı, güncelleme penceresi. |
 | `gui/message_box.py`, `gui/chrome_dialog.py` | Temayı izleyen çerçevesiz mesaj kutuları ve pencereler. |
-| `utils/settings_manager.py` | Atomik JSON ayarları, yedek, bozuk dosyaları ayırma, şema denetimi. |
+| `utils/settings_manager.py` | Atomik JSON ayarları, yedek, bozuk dosyaları ayırma, şema denetimi, komut satırıyla ortak kilit, dışarıdan değişikliği fark etme. |
+| `utils/cli_io.py` | `--cli` altyapısı: JSON Lines çıktısı, argüman ayrıştırma, konsola bağlanma. |
 | `utils/updater.py`, `utils/update_installer.py`, `utils/self_update.py` | Güncelleme denetimi, sağlama toplamlı indirme, süreç içi değiştirme ve geri alma. |
 | `utils/remote_notice.py` | Sunucu duyurusunu ayrıştırır ve doğrular. |
 | `utils/startup.py`, `utils/autostart_unix.py` | Açılışta başlatma: Windows'ta kayıt defteri, başka yerde LaunchAgent ya da XDG autostart. |

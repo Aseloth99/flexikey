@@ -156,6 +156,33 @@ menu. It opens a window with the version, the download size and the release note
 The server can also send an announcement. It appears as a single line at the top of the window as plain text, can be
 dismissed with the close button, and is not shown again once dismissed.
 
+## Command line (for scripts and AI)
+
+`FlexiKey.exe --cli <command> [options]` lists, adds, removes, exports and imports shortcuts and text expansions without opening a window: no tray icon, no notifications, no update check. It never installs the keyboard hook, registers shortcuts, types text or touches the clipboard. It also works while FlexiKey is open. From source: `python main.py --cli <command>`.
+
+Every line on stdout is one JSON object: progress lines `{"event":"progress",...}` and, last, exactly one result, `{"ok":true,...}` or `{"ok":false,"error":{"code":"...","message":"..."}}`. Keys are English. Exit codes: `0` success, `1` the job failed, `2` wrong command, option or value. `--result FILE` also writes the result to a JSON file.
+
+| Command | What it does |
+| --- | --- |
+| `list` | Shortcuts and expansions with `id`, `enabled` and their text or action. `--kind expansions` or `--kind hotkeys` lists only one kind |
+| `add-expansion --trigger TEXT --text TEXT` | Adds a text expansion. `--text-stdin` reads the text from stdin; `--secret` saves it as a secret item (encrypted, never shown) |
+| `remove --id ID` | Removes a shortcut or an expansion by the `id` from `list` (`expansion:<trigger>` or `hotkey:<shortcut>`) |
+| `export --out FILE` | Writes the shortcuts and expansions to a FlexiKey export file, without secret items |
+| `import FILE` | Adds the shortcuts and expansions from an export file that are not there yet. `--allow-risky` also imports shortcuts that start programs, open files, run custom commands, or shut down, restart, log off or empty the recycle bin |
+| `status` | Whether FlexiKey is running, the settings file, and how many shortcuts, expansions and secret items there are |
+| `help [command]` | Every command, option and example, as JSON |
+| `version` | The app version |
+
+```powershell
+PS> .\FlexiKey.exe --cli add-expansion --trigger /sig --text "Best regards" | ConvertFrom-Json | Select-Object ok
+   ok
+   --
+ True
+PS> Get-Content password.txt | .\FlexiKey.exe --cli add-expansion --trigger /pw --secret --text-stdin
+```
+
+Secret values never appear in any output: `list` shows the same mask as the window with `"secret": true` (and `"locked": true` when this Windows account cannot decrypt the value), and `export` leaves secret items out. `--secret` saves the text encrypted for this Windows account, as the window does. Prefer `--text-stdin` for secrets, because a `--text` value is visible in the process list and in the shell history. Changes are saved the same way as in the window, with an atomic save and a backup. A running FlexiKey notices them within about a second and reloads its shortcuts and expansions. If shortcuts were turned off from the tray, they stay off. `add-expansion` does not replace an existing trigger (`trigger_exists`); remove it first. `import` keeps existing entries (`skipped[].reason` is `exists`), reports broken entries in `invalid`, and ignores other settings in the file such as the theme. If FlexiKey has never been started on this Windows account, or its settings file cannot be read, nothing is changed (`settings_not_initialized`, `settings_unreadable` or `settings_corrupt`); opening FlexiKey once creates or repairs the file. Non-ASCII characters on stdout are written as `\uXXXX` escapes, so Windows PowerShell 5.1 reads them correctly; for `--text-stdin` there, run `$OutputEncoding = [Text.UTF8Encoding]::new($false)` first. In Git Bash, write `//sig` for a trigger that starts with `/`. In `cmd.exe`, use `start /wait` or pipe the output so the shell waits for the result.
+
 ## Architecture
 
 ```mermaid
@@ -184,6 +211,7 @@ flexikey/
 ├── docs/images/               README screenshots
 ├── src/
 │   ├── app.py                 FlexiKeyApp: single instance, managers, update flow
+│   ├── cli.py                 command line (--cli): list, add-expansion, remove, export, import, status
 │   ├── core/                  input and actions (no Qt window code)
 │   ├── gui/                   windows, tray, dialogs
 │   └── utils/                 settings, theme, translations, updates, platform helpers
@@ -201,7 +229,8 @@ flexikey/
 | `gui/main_window.py` | Main window, shortcut and expansion editors, settings dialog, import and export. |
 | `gui/tray_manager.py`, `gui/notice_bar.py`, `gui/update_dialog.py` | Tray icon and menu, announcement line, update window. |
 | `gui/message_box.py`, `gui/chrome_dialog.py` | Frameless message boxes and dialogs that follow the theme. |
-| `utils/settings_manager.py` | Atomic JSON settings, backup, quarantine of damaged files, schema checks. |
+| `utils/settings_manager.py` | Atomic JSON settings, backup, quarantine of damaged files, schema checks, a lock shared with the command line, notice of outside changes. |
+| `utils/cli_io.py` | `--cli` plumbing: JSON Lines output, argument parsing, console attach. |
 | `utils/updater.py`, `utils/update_installer.py`, `utils/self_update.py` | Update check, download with checksum, in-process replacement and rollback. |
 | `utils/remote_notice.py` | Parses and validates the server announcement. |
 | `utils/startup.py`, `utils/autostart_unix.py` | Start at login: registry on Windows, LaunchAgent or XDG autostart elsewhere. |
