@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import (
     QMenu, QSizePolicy, QApplication, QScrollArea, QGridLayout, QButtonGroup, QStackedWidget
 )
 from PyQt6.QtCore import Qt, QTimer, QSize, pyqtSignal, QEvent, QMimeData
-from PyQt6.QtGui import QIcon, QKeySequence, QAction, QKeyEvent, QActionGroup, QCursor, QShortcut, QFont, QFontMetrics
+from PyQt6.QtGui import QIcon, QKeySequence, QAction, QKeyEvent, QActionGroup, QCursor, QShortcut
 import sys
 import time
 import uuid
@@ -24,10 +24,17 @@ from src.utils.theme_manager import (
     create_globe_icon,
     create_settings_gear_icon,
     create_keyboard_icon,
-    apply_html_editor_style
+    apply_html_editor_style,
+    _nav_colors,
 )
 from src.gui.list_widgets import CardListWidget, HotkeyCard, ExpansionCard
 from src.gui.chrome_dialog import ChromeDialog
+from src.gui.screen_refit import ScreenRefitter
+from src.gui.settings_icons import settings_icon
+from src.gui.settings_rows import (
+    CONTROL_WIDTH, CheckRow, HeroCard, SettingGroup, SettingRow, fit_pages, fit_sidebar, make_nav_button, make_page,
+    page_width,
+)
 from src.gui.message_box import MessageBox
 from src.gui.hover_fix import settle_hover, settle_hover_after_menu
 from src.gui.toast import toast_for
@@ -390,36 +397,6 @@ def apply_rounded_mask(widget, radius: int = 16):
     widget.setMask(QRegion(path.toFillPolygon().toPolygon()))
 
 
-class IconLabel(QLabel):
-    """Başlık/kart başlığı simgesi: emoji yerine vektör çizim (vurgu renginde; `refresh()` ile yeni vurguya boyanır)."""
-
-    def __init__(self, kind: str, size: int = 18, parent=None):
-        super().__init__(parent)
-        self.kind = kind
-        self._icon_size = size
-        self.setFixedSize(size + 2, size + 2)
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.refresh()
-
-    def refresh(self) -> None:
-        self.setPixmap(toolbar_icon(self.kind, accent_hex(), self._icon_size).pixmap(self._icon_size, self._icon_size))
-
-
-def make_section_header(kind: str, text: str):
-    """Ayar kartı başlığı: vektör simge + başlık metni. (satır widget'ı, metin etiketi, simge etiketi)"""
-    row = QWidget()
-    layout = QHBoxLayout(row)
-    layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(8)
-    icon = IconLabel(kind, 16)
-    label = QLabel(text)
-    label.setObjectName("section_header")
-    layout.addWidget(icon)
-    layout.addWidget(label)
-    layout.addStretch()
-    return row, label, icon
-
-
 def make_hint_label(text: str) -> QLabel:
     label = QLabel(text)
     label.setObjectName("hint_label")
@@ -593,10 +570,16 @@ class ImportExportDialog(ChromeDialog):
 
 
 class SettingsDialog(ChromeDialog):
-    """Ayarlar penceresi (ortak `ChromeDialog` çerçevesi): solda sekmeler, sağda her sayfada TEK kart; kart içi bölüm
-    başlıkları nötr 12 pt (`section_header`)."""
+    """Ayarlar penceresi (ortak `ChromeDialog` çerçevesi; Lumina 1.3 düzeni): solda tek renk simgeli sekmeler (Genel,
+    Görünüm, Yedekleme, Hakkında) ve altta sürüm; sağda sayfalar. Her sayfa bir başlık ve gruplanmış satırlardan oluşur:
+    solda simge ya da onay kutusu, ortada başlık ve kısa açıklama, sağda kontrol (`settings_rows`). Tema ve renk canlı
+    önizlenir; Kaydet kalıcı yapar, İptal/Esc/✕ eski görünüme döndürür."""
 
     ACCENT_DOT = 28   # vurgu rengi noktası (dört uygulamada 28 px)
+    PAGE_GENERAL, PAGE_APPEARANCE, PAGE_BACKUP, PAGE_ABOUT = range(4)
+    # (sekme adı anahtarı, simge)
+    NAV = (("settings_general", "general"), ("appearance", "appearance"), ("settings_backup", "backup"),
+           ("about", "about"))
 
     def __init__(self, parent, settings_manager, theme_manager, notification_manager, update_checker=None):
         super().__init__(parent)
@@ -614,27 +597,26 @@ class SettingsDialog(ChromeDialog):
 
         self.setWindowTitle(t("settings_title", self.lang))
         self.setModal(True)
-        self.setMinimumWidth(740)  # 560 + solda sekme çubuğu
+        self.setMinimumWidth(700)  # Lumina ile aynı genişlik (kenar çubuğu + sayfa)
 
         self._accent_buttons = {}
+        self._rows = []            # simgeli satırlar: tema değişince simgeler yeniden boyanır
 
         self.setup_ui()
         self.load_settings()
         self.finished.connect(self._cleanup_update_connection)
+        self.ensurePolished()  # stil sayfasındaki yazı boyları ölçümde geçerli olsun
+        fit_pages(self.stack, page_width(self.minimumWidth(), self.sidebar))
 
     def _fit_sidebar(self):
         """Seçili sekme kalın yazılır; en uzun ad kalınken de sığsın (Lumina ile aynı hesap)."""
-        font = QFont(self.nav_buttons[0].font())
-        font.setPixelSize(13)
-        font.setBold(True)
-        text = max(QFontMetrics(font).horizontalAdvance(b.text()) for b in self.nav_buttons)
-        # 8 + 8 kenar boşluğu + 2 çerçeve, 10 sol dolgu, 16 simge + 4 ara, 16 sağ dolgu, 8 nefes payı
-        self.sidebar.setFixedWidth(max(150, text + 72))
+        fit_sidebar(self.sidebar, self.nav_buttons)
 
     def _switch_tab(self, index):
         self.stack.setCurrentIndex(index)
         for i, btn in enumerate(self.nav_buttons):
             btn.setChecked(i == index)
+        self._refresh_nav_icons()
 
     def _cleanup_update_connection(self):
         self._checking_updates = False
@@ -653,261 +635,56 @@ class SettingsDialog(ChromeDialog):
             except (TypeError, RuntimeError):
                 pass
 
+    def _current_version(self) -> str:
+        if self.update_checker:
+            return self.update_checker.get_current_version()
+        from src.utils.updater import UpdateChecker
+        return UpdateChecker.CURRENT_VERSION
+
+    # ------------------------------------------------------------------ iskelet
     def setup_ui(self):
         root_layout = QVBoxLayout(self.body_host)
-        root_layout.setContentsMargins(0, 0, 0, 0)
-        root_layout.setSpacing(0)
+        root_layout.setContentsMargins(12, 12, 12, 14)
+        root_layout.setSpacing(14)
 
-        # İçerik Alanı — dört uygulamada aynı iskelet (Lumina): solda renkli simgeli sekmeler, sağda kart sayfaları
-        body_widget = QWidget()
-        body_row = QHBoxLayout(body_widget)
-        body_row.setContentsMargins(16, 12, 16, 8)
-        body_row.setSpacing(12)
-
+        body_row = QHBoxLayout()
+        body_row.setContentsMargins(0, 0, 0, 0)
+        body_row.setSpacing(14)
         self.sidebar = QFrame()
         self.sidebar.setObjectName("sidebar")
         side_layout = QVBoxLayout(self.sidebar)
-        side_layout.setContentsMargins(8, 8, 8, 8)
-        side_layout.setSpacing(6)
-
-        self.stack = QStackedWidget()
-        self.stack.setObjectName("settingsStack")
-        self._page_cards = []
-
-        def new_page():
-            """Bir sayfa = TEK kart (aynı iç boşluk ve aralık); kartın düzenini döndürür."""
-            page = QWidget()
-            page_layout = QVBoxLayout(page)
-            page_layout.setContentsMargins(0, 0, 0, 0)
-            page_layout.setSpacing(0)
-            card = QFrame()
-            card.setObjectName("card_frame")
-            card_layout = QVBoxLayout(card)
-            card_layout.setContentsMargins(16, 14, 16, 16)
-            card_layout.setSpacing(10)
-            page_layout.addWidget(card)
-            page_layout.addStretch()
-            self.stack.addWidget(page)
-            self._page_cards.append(card)
-            return card_layout
-
-        def add_section(card_layout, text):
-            """Kart içi bölüm başlığı: simgesiz, nötr yazı renginde 12 pt / 700."""
-            if card_layout.count():
-                card_layout.addSpacing(8)
-            label = QLabel(text)
-            label.setObjectName("section_header")
-            card_layout.addWidget(label)
-            return label
-
-        # ── Genel sayfası: Görünüm + Davranış (tek kart, iki bölüm) ──
-        appearance_layout = new_page()
-        add_section(appearance_layout, t('appearance', self.lang))
-
-        # Tema & Dil Seçimi (Yan yana)
-        controls_row = QHBoxLayout()
-        controls_row.setSpacing(14)
-        
-        # Tema
-        theme_col = QVBoxLayout()
-        theme_col.setSpacing(6)
-        theme_label = QLabel(t("theme", self.lang))
-        theme_label.setStyleSheet("font-weight: 600; font-size: 9pt;")
-        theme_col.addWidget(theme_label)
-        
-        self.theme_combo = QComboBox()
-        self.theme_combo.addItems([        # Sistem / Koyu / Açık (her yerde aynı sıra); indeks eşlemesi THEME_BY_INDEX
-            t("theme_system", self.lang),
-            t("theme_dark", self.lang),
-            t("theme_light", self.lang),
-        ])
-        self.theme_manager.style_combo(self.theme_combo)
-        self.theme_combo.currentIndexChanged.connect(self._preview_theme)
-        theme_col.addWidget(self.theme_combo)
-        controls_row.addLayout(theme_col, 1)
-        
-        # Dil
-        lang_col = QVBoxLayout()
-        lang_col.setSpacing(6)
-        lang_label = QLabel(t("language", self.lang))
-        lang_label.setStyleSheet("font-weight: 600; font-size: 9pt;")
-        lang_col.addWidget(lang_label)
-        
-        self.lang_combo = QComboBox()
-        self._populate_lang_combo()
-        self.theme_manager.style_combo(self.lang_combo)
-        lang_col.addWidget(self.lang_combo)
-        controls_row.addLayout(lang_col, 1)
-        
-        appearance_layout.addLayout(controls_row)
-        
-        # Vurgu Rengi Seçici
-        accent_col = QVBoxLayout()
-        accent_col.setSpacing(8)
-        accent_title_row = QHBoxLayout()
-        accent_label = QLabel(t("accent_color", self.lang))
-        accent_label.setStyleSheet("font-weight: 600; font-size: 9pt;")
-        accent_title_row.addWidget(accent_label)
-        
-        self.accent_name_label = QLabel()
-        self.accent_name_label.setObjectName("hint_label")
-        self.accent_name_label.setStyleSheet("font-weight: 600;")
-        accent_title_row.addWidget(self.accent_name_label)
-        accent_title_row.addStretch()
-        accent_col.addLayout(accent_title_row)
-        
-        # Renk Butonları Izgarası
-        accent_grid = QHBoxLayout()
-        accent_grid.setSpacing(10)
-        accent_grid.setAlignment(Qt.AlignmentFlag.AlignLeft)
-        
-        for key in ORDERED_ACCENT_KEYS:
-            spec = ACCENTS[key]
-            btn = QPushButton()
-            btn.setFixedSize(self.ACCENT_DOT, self.ACCENT_DOT)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            label = spec.get("label_tr" if getattr(self, "lang", "tr") == "tr" else "label_en", spec.get("label", key))
-            # varsayılan rengin ipucu bunu söyler: "Turkuaz (varsayılan)"
-            btn.setToolTip(t("accent_default_tip", self.lang).format(label) if key == DEFAULT_ACCENT else label)
-            btn.clicked.connect(lambda checked, k=key: self._on_accent_selected(k))
-            self._accent_buttons[key] = btn
-            accent_grid.addWidget(btn)
-        
-        accent_col.addLayout(accent_grid)
-        appearance_layout.addLayout(accent_col)
-
-        behavior_layout = appearance_layout
-        add_section(behavior_layout, t('behavior', self.lang))
-
-        self.start_min_check = QCheckBox(t("start_minimized", self.lang))
-        behavior_layout.addWidget(self.start_min_check)
-
-        self.start_at_login_check = QCheckBox(t("start_at_login", self.lang))
-        self.start_at_login_check.setToolTip(t("start_at_login_tip", self.lang))
-        behavior_layout.addWidget(self.start_at_login_check)
-        
-        self.show_notif_check = QCheckBox(t("show_notifications", self.lang))
-        self.show_notif_check.setToolTip(t("show_notifications_tip", self.lang))
-        behavior_layout.addWidget(self.show_notif_check)
-
-        # Uzak masaüstü penceresi tespiti yalnızca Windows'ta var: başka platformda kutu gösterilmez
-        self.remote_expand_check = None
-        if sys.platform == 'win32':
-            self.remote_expand_check = QCheckBox(t("expand_in_remote_windows", self.lang))
-            self.remote_expand_check.setToolTip(t("expand_in_remote_windows_tip", self.lang))
-            behavior_layout.addWidget(self.remote_expand_check)
-
-        # ── Yedekleme sayfası ──
-        backup_layout = new_page()
-        add_section(backup_layout, t('backup_restore', self.lang))
-
-        backup_hint = QLabel(t("backup_hint", self.lang))
-        backup_hint.setObjectName("hint_label")
-        backup_hint.setWordWrap(True)
-        backup_layout.addWidget(backup_hint)
-        
-        backup_btn_row = QHBoxLayout()
-        backup_btn_row.setSpacing(10)
-        
-        export_btn = QPushButton(t("export_settings_btn", self.lang))
-        export_btn.setIcon(toolbar_icon("upload", self.theme_manager.get_palette()["text_secondary"]))
-        export_btn.setIconSize(QSize(15, 15))
-        self._backup_buttons = [(export_btn, "upload")]
-        export_btn.setProperty("class", "secondary")
-        polish_widget(export_btn)
-        export_btn.setMinimumHeight(36)
-        export_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        export_btn.clicked.connect(self._on_export_clicked)
-        backup_btn_row.addWidget(export_btn)
-        
-        import_btn = QPushButton(t("import_settings_btn", self.lang))
-        import_btn.setIcon(toolbar_icon("download", self.theme_manager.get_palette()["text_secondary"]))
-        import_btn.setIconSize(QSize(15, 15))
-        self._backup_buttons.append((import_btn, "download"))
-        import_btn.setProperty("class", "secondary")
-        polish_widget(import_btn)
-        import_btn.setMinimumHeight(36)
-        import_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        import_btn.clicked.connect(self._on_import_clicked)
-        backup_btn_row.addWidget(import_btn)
-        
-        backup_btn_row.addStretch()
-        backup_layout.addLayout(backup_btn_row)
-
-        # ── Güncellemeler sayfası ──
-        update_layout = new_page()
-        add_section(update_layout, t('updates', self.lang))
-
-        # iki kutu her uygulamada aynı: "Otomatik Kontrol Et" + "Otomatik Kur" (kur, kontrol kapalıyken pasif), ortak kısa ipucu
-        self.auto_update_check = QCheckBox(t("auto_update_check", self.lang))
-        self.auto_update_check.setToolTip(t("auto_update_tip", self.lang))
-        update_layout.addWidget(self.auto_update_check)
-
-        self.auto_update_install = QCheckBox(t("auto_update_install", self.lang))
-        self.auto_update_install.setToolTip(t("auto_update_tip", self.lang))
-        update_layout.addWidget(self.auto_update_install)
-        self.auto_update_check.toggled.connect(self.auto_update_install.setEnabled)
-
-        self._checking_updates = False
-        up_btn_row = QHBoxLayout()
-        self.check_update_btn = QPushButton(t("check_updates", self.lang))
-        self.check_update_btn.setProperty("class", "secondary")
-        polish_widget(self.check_update_btn)
-        self.check_update_btn.setMinimumHeight(36)
-        self.check_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.check_update_btn.clicked.connect(self.check_for_updates)
-        up_btn_row.addWidget(self.check_update_btn)
-        
-        # Durum satırı BOŞ başlar: denetim yapılmadan "Güncel" denmez (ilk sonuç "Kontrol Et"ten sonra yazılır)
-        self.update_status = QLabel("")
-        self.update_status.setObjectName("update_status")
-        from src.gui.update_check_ui import UpdateCheckAnimator
-        self.update_check = UpdateCheckAnimator(self.check_update_btn, self.update_status, self)
-        up_btn_row.addWidget(self.update_status)
-        # Yeni sürüm varsa durum metni yerine bu düğme görünür; güncelleme penceresini açar (tıklamak kurmaz)
-        self.update_open_btn = QPushButton()
-        self.update_open_btn.setProperty("class", "primary")
-        polish_widget(self.update_open_btn)
-        self.update_open_btn.setMinimumHeight(36)
-        self.update_open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.update_open_btn.clicked.connect(self._open_pending_update)
-        up_btn_row.addWidget(self.update_open_btn)
-        up_btn_row.addStretch()
-        self.show_pending_update(getattr(self.parent_window, "update_version", ""))  # sessiz denetim zaten bulmuş olabilir
-        update_layout.addLayout(up_btn_row)
-        
-        if self.update_checker:
-            self.update_checker.check_complete.connect(self.on_check_complete)
-            self.update_checker.check_failed.connect(self.on_check_failed)
-
+        side_layout.setContentsMargins(8, 8, 8, 10)
+        side_layout.setSpacing(4)
         self.nav_buttons = []
-        for index, (key, icon) in enumerate((
-            ("settings_general", "settings"),   # mor dişli
-            ("settings_backup", "backup"),      # kehribar arşiv
-            ("updates", "update"),              # yeşil oklar
-        )):
-            btn = QPushButton(t(key, self.lang), self.sidebar)
-            btn.setObjectName("nav_btn")
-            btn.setCheckable(True)
-            btn.setAutoExclusive(True)
-            btn.setFixedHeight(38)
-            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            btn.setIcon(menu_icon(icon))
+        for index, (key, _icon) in enumerate(self.NAV):
+            btn = make_nav_button(t(key, self.lang), self.sidebar)
             btn.clicked.connect(lambda _=False, i=index: self._switch_tab(i))
             side_layout.addWidget(btn)
             self.nav_buttons.append(btn)
         side_layout.addStretch()
+        # Kenar çubuğunun dibinde sürüm (Windows 11 Ayarlar'daki gibi; Hakkında'yı açmadan görünür)
+        self.lbl_sidebar_version = QLabel(f"FlexiKey {self._current_version()}", self.sidebar)
+        self.lbl_sidebar_version.setObjectName("sidebar_version")
+        self.lbl_sidebar_version.setContentsMargins(10, 0, 0, 0)
+        side_layout.addWidget(self.lbl_sidebar_version)
         self._fit_sidebar()
+
+        self.stack = QStackedWidget()
+        self.stack.setObjectName("settingsStack")
+        self.stack.addWidget(self._build_general_page())
+        self.stack.addWidget(self._build_appearance_page())
+        self.stack.addWidget(self._build_backup_page())
+        self.stack.addWidget(self._build_about_page())
         self.nav_buttons[0].setChecked(True)
+        self.stack.setCurrentIndex(0)
 
         body_row.addWidget(self.sidebar)
         body_row.addWidget(self.stack, 1)
-        root_layout.addWidget(body_widget, 1)
+        root_layout.addLayout(body_row, 1)
 
         # ── Alt düğmeler (sabit): İptal solda, ana düğme (Kaydet) en sağda ──
-        footer_widget = QWidget()
-        footer_layout = QHBoxLayout(footer_widget)
-        footer_layout.setContentsMargins(16, 8, 16, 14)
+        footer_layout = QHBoxLayout()
+        footer_layout.setContentsMargins(0, 0, 0, 0)
         footer_layout.setSpacing(10)
         footer_layout.addStretch()
 
@@ -927,14 +704,185 @@ class SettingsDialog(ChromeDialog):
         save_btn.clicked.connect(self.save_and_close)
         footer_layout.addWidget(save_btn)
 
-        root_layout.addWidget(footer_widget)
+        root_layout.addLayout(footer_layout)
+        self._refresh_icons()
+
+    def _row(self, icon, title, desc="", control=None, control_top=False):
+        row = SettingRow(icon, title, desc, control, control_top=control_top)
+        self._rows.append(row)
+        return row
+
+    @staticmethod
+    def _check(text_key, lang, tip_key=""):
+        box = QCheckBox(t(text_key, lang))
+        if tip_key:
+            box.setToolTip(t(tip_key, lang))
+        return box
+
+    # ------------------------------------------------------------------ 1. Genel
+    def _build_general_page(self):
+        page, layout, self.general_header = make_page(t("settings_general", self.lang))
+
+        self.lang_combo = QComboBox()
+        self._populate_lang_combo()
+        self.theme_manager.style_combo(self.lang_combo)
+        self.lang_combo.setMinimumWidth(CONTROL_WIDTH)
+        lang_group = SettingGroup()
+        lang_group.add(self._row("globe", t("language", self.lang), t("settings_lang_desc", self.lang), self.lang_combo))
+        layout.addWidget(lang_group)
+
+        behavior = SettingGroup(t("behavior", self.lang))
+        self.start_at_login_check = self._check("start_at_login", self.lang, "start_at_login_tip")
+        behavior.add(CheckRow(self.start_at_login_check, t("start_at_login_tip", self.lang)))
+        self.start_min_check = self._check("start_minimized", self.lang)
+        behavior.add(CheckRow(self.start_min_check, t("start_minimized_desc", self.lang)))
+        self.show_notif_check = self._check("show_notifications", self.lang, "show_notifications_tip")
+        behavior.add(CheckRow(self.show_notif_check, t("show_notifications_tip", self.lang)))
+        # Uzak masaüstü penceresi tespiti yalnızca Windows'ta var: başka platformda kutu gösterilmez
+        self.remote_expand_check = None
+        if sys.platform == 'win32':
+            self.remote_expand_check = self._check("expand_in_remote_windows", self.lang, "expand_in_remote_windows_tip")
+            behavior.add(CheckRow(self.remote_expand_check, t("expand_in_remote_windows_desc", self.lang)))
+        layout.addWidget(behavior)
+        layout.addStretch(1)
+        return page
+
+    # ------------------------------------------------------------------ 2. Görünüm
+    def _build_appearance_page(self):
+        page, layout, self.appearance_header = make_page(t("appearance", self.lang))
+
+        self.theme_combo = QComboBox()
+        self.theme_combo.addItems([        # Sistem / Koyu / Açık (her yerde aynı sıra); indeks eşlemesi THEME_BY_INDEX
+            t("theme_system", self.lang),
+            t("theme_dark", self.lang),
+            t("theme_light", self.lang),
+        ])
+        self.theme_manager.style_combo(self.theme_combo)
+        self.theme_combo.setMinimumWidth(CONTROL_WIDTH)
+        self.theme_combo.currentIndexChanged.connect(self._preview_theme)
+        group = SettingGroup()
+        group.add(self._row("theme", t("theme", self.lang), t("settings_theme_desc", self.lang), self.theme_combo))
+
+        # Renk (vurgu): 10 renk tek sırada; seçili rengin adı satırın sağında
+        self.accent_name_label = QLabel()
+        self.accent_name_label.setObjectName("row_value")
+        accent_row = group.add(self._row("accent", t("accent_color", self.lang), t("accent_desc", self.lang),
+                                         self.accent_name_label, control_top=True))
+        accent_grid = QHBoxLayout()
+        accent_grid.setContentsMargins(0, 6, 0, 2)
+        accent_grid.setSpacing(8)
+        for key in ORDERED_ACCENT_KEYS:
+            spec = ACCENTS[key]
+            btn = QPushButton(accent_row)
+            btn.setFixedSize(self.ACCENT_DOT, self.ACCENT_DOT)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            label = spec.get("label_tr" if getattr(self, "lang", "tr") == "tr" else "label_en", spec.get("label", key))
+            # varsayılan rengin ipucu bunu söyler: "Turkuaz (varsayılan)"
+            btn.setToolTip(t("accent_default_tip", self.lang).format(label) if key == DEFAULT_ACCENT else label)
+            btn.setAccessibleName(btn.toolTip())
+            btn.clicked.connect(lambda checked, k=key: self._on_accent_selected(k))
+            self._accent_buttons[key] = btn
+            accent_grid.addWidget(btn)
+        accent_grid.addStretch()
+        accent_row.body.addLayout(accent_grid)
+        layout.addWidget(group)
+        layout.addStretch(1)
+        return page
+
+    # ------------------------------------------------------------------ 3. Yedekleme
+    def _build_backup_page(self):
+        page, layout, self.backup_header = make_page(t("settings_backup", self.lang))
+        group = SettingGroup(t("backup_restore", self.lang))
+        self.export_btn = QPushButton(t("export_btn_short", self.lang))
+        self.import_btn = QPushButton(t("import_btn_short", self.lang))
+        for button, tip, slot in ((self.export_btn, "export_settings_btn", self._on_export_clicked),
+                                  (self.import_btn, "import_settings_btn", self._on_import_clicked)):
+            button.setProperty("class", "secondary")
+            polish_widget(button)
+            button.setMinimumHeight(36)
+            button.setMinimumWidth(110)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setToolTip(t(tip, self.lang))
+            button.clicked.connect(slot)
+        group.add(self._row("upload", t("export_settings_btn", self.lang), t("export_desc", self.lang), self.export_btn))
+        group.add(self._row("download", t("import_settings_btn", self.lang), t("import_desc", self.lang), self.import_btn))
+        layout.addWidget(group)
+        layout.addStretch(1)
+        return page
+
+    # ------------------------------------------------------------------ 4. Hakkında
+    def _build_about_page(self):
+        page, layout, _header = make_page()
+
+        # Kimlik kartı: simge, ad, sürüm ve alt başlık, site bağlantısı
+        self.hero = HeroCard(t("about_heading", self.lang),
+                             f"{t('about_version', self.lang).format(self._current_version())} — "
+                             f"{t('about_subtitle', self.lang)}")
+        self.link_site = QLabel()
+        self.link_site.setObjectName("about_link")
+        self.link_site.setTextFormat(Qt.TextFormat.RichText)
+        self.link_site.setOpenExternalLinks(True)
+        self.link_site.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.hero.add_line(self.link_site)
+        layout.addWidget(self.hero)
+
+        # Güncellemeler: iki kutu her uygulamada aynı ("Otomatik Kontrol Et" + "Otomatik Kur"; kur, kontrol kapalıyken
+        # pasif), ortak kısa ipucu
+        updates = SettingGroup(t("updates", self.lang))
+        self.auto_update_check = self._check("auto_update_check", self.lang, "auto_update_tip")
+        updates.add(CheckRow(self.auto_update_check))
+        self.auto_update_install = self._check("auto_update_install", self.lang, "auto_update_tip")
+        install_row = updates.add(CheckRow(self.auto_update_install, t("auto_update_tip", self.lang)))
+        self.update_hint = install_row.lbl_desc
+        self.auto_update_check.toggled.connect(self.auto_update_install.setEnabled)
+
+        self._checking_updates = False
+        status = QFrame()
+        status.setObjectName("setting_row")
+        up_btn_row = QHBoxLayout(status)
+        up_btn_row.setContentsMargins(14, 11, 14, 11)
+        up_btn_row.setSpacing(12)
+        self.check_update_btn = QPushButton(t("check_updates", self.lang))
+        self.check_update_btn.setProperty("class", "secondary")
+        polish_widget(self.check_update_btn)
+        self.check_update_btn.setMinimumHeight(36)
+        self.check_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.check_update_btn.clicked.connect(self.check_for_updates)
+        up_btn_row.addWidget(self.check_update_btn)
+
+        # Durum satırı BOŞ başlar: denetim yapılmadan "Güncel" denmez (ilk sonuç "Kontrol Et"ten sonra yazılır)
+        self.update_status = QLabel("")
+        self.update_status.setObjectName("update_status")
+        self.update_status.setWordWrap(True)
+        from src.gui.update_check_ui import UpdateCheckAnimator
+        self.update_check = UpdateCheckAnimator(self.check_update_btn, self.update_status, self)
+        up_btn_row.addWidget(self.update_status, 1)
+        # Yeni sürüm varsa durum metni yerine bu düğme görünür; güncelleme penceresini açar (tıklamak kurmaz)
+        self.update_open_btn = QPushButton()
+        self.update_open_btn.setProperty("class", "primary")
+        polish_widget(self.update_open_btn)
+        self.update_open_btn.setMinimumHeight(36)
+        self.update_open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update_open_btn.clicked.connect(self._open_pending_update)
+        up_btn_row.addWidget(self.update_open_btn)
+        up_btn_row.addStretch()
+        updates.add(status)
+        self.show_pending_update(getattr(self.parent_window, "update_version", ""))  # sessiz denetim zaten bulmuş olabilir
+        layout.addWidget(updates)
+
+        if self.update_checker:
+            self.update_checker.check_complete.connect(self.on_check_complete)
+            self.update_checker.check_failed.connect(self.on_check_failed)
+        layout.addStretch(1)
+        return page
 
     def _on_accent_selected(self, accent_key: str):
         """Kullanıcı yeni bir vurgu rengi seçtiğinde"""
         self.selected_accent = accent_key
         self._update_accent_buttons_ui()
         self._preview_theme()
-    
+
     def _update_accent_buttons_ui(self):
         """Renk butonlarının görsel durumunu güncelle"""
         # the ring has to contrast with the card behind it: white vanished on the light theme
@@ -943,14 +891,22 @@ class SettingsDialog(ChromeDialog):
             spec = ACCENTS.get(key, ACCENTS[DEFAULT_ACCENT])
             color = spec["accent"]
             is_selected = (key == self.selected_accent)
-            
+
             btn.setText("")
+            # QSS min/max boyutu içerik kutusudur: 28 px nokta = içerik + 2 x kenar (genel QPushButton kuralının
+            # 32 px yüksekliği noktayı 28x38'lik hapa çeviriyordu)
+            def box(border: int) -> str:
+                inner = self.ACCENT_DOT - 2 * border
+                return (f"padding: 0px; min-width: {inner}px; max-width: {inner}px; "
+                        f"min-height: {inner}px; max-height: {inner}px;")
+
             if is_selected:
                 btn.setStyleSheet(f"""
                     QPushButton {{
                         background-color: {color};
                         border-radius: 14px;
                         border: 3px solid {ring};
+                        {box(3)}
                     }}
                 """)
             else:
@@ -959,16 +915,17 @@ class SettingsDialog(ChromeDialog):
                         background-color: {color};
                         border-radius: 14px;
                         border: 1px solid rgba(0,0,0,0.15);
+                        {box(1)}
                     }}
                     QPushButton:hover {{
                         border: 2px solid {ring};
+                        {box(2)}
                     }}
                 """)
-        
+
         current_spec = ACCENTS.get(self.selected_accent, ACCENTS[DEFAULT_ACCENT])
-        self.accent_name_label.setText(
-            f"({current_spec.get('label_tr' if self.lang == 'tr' else 'label_en', current_spec['label'])})")
-    
+        self.accent_name_label.setText(current_spec.get('label_tr' if self.lang == 'tr' else 'label_en', current_spec['label']))
+
     # Tema listesi sırası Sistem / Koyu / Açık: indeks <-> ayar değeri eşlemesi TEK yerde (yükle, önizle, kaydet)
     THEME_BY_INDEX = ('system', 'dark', 'light')
 
@@ -991,24 +948,53 @@ class SettingsDialog(ChromeDialog):
             self._update_accent_buttons_ui()  # the selection ring follows the theme's text colour
         self._refresh_icons()
 
+    def _refresh_nav_icons(self):
+        pal = self.theme_manager.get_palette()
+        try:
+            _tint, active = _nav_colors(pal)
+        except Exception:
+            active = pal.get("accent", "#00ACC1")
+        idle = pal.get("text_muted", "#9e9e9e")
+        for btn, (_key, icon) in zip(self.nav_buttons, self.NAV):
+            btn.setIcon(settings_icon(icon, active if btn.isChecked() else idle))
+
     def _refresh_icons(self):
-        """Başlık/kart simgeleri ve yedekleme düğmesi simgeleri güncel vurgu/tema rengiyle yeniden çizilir."""
-        for icon in getattr(self, "_header_icons", []):
-            icon.refresh()
-        color = self.theme_manager.get_palette()["text_secondary"]
-        for button, kind in getattr(self, "_backup_buttons", []):
-            button.setIcon(toolbar_icon(kind, color))
+        """Sekme ve satır simgeleri, uygulama simgesi ve site bağlantısı güncel tema/vurgu rengiyle yeniden çizilir."""
+        if not hasattr(self, "nav_buttons"):
+            return
+        pal = self.theme_manager.get_palette()
+        self._refresh_nav_icons()
+        for row in self._rows:
+            row.set_icon_color(pal.get("text", "#e8e8e8"))
+        if hasattr(self, "hero"):
+            icon = None
+            getter = getattr(self.parent_window, "get_app_icon", None)
+            if callable(getter):
+                icon = getter()
+            if icon is None or icon.isNull():
+                icon = QApplication.windowIcon()
+            self.hero.set_app_icon(icon)
+            link = pal.get("accent_text", pal.get("accent", "#00ACC1"))
+            self.link_site.setText(f"<a href='https://macik.com.tr' style='color:{link}'>macik.com.tr</a>")
+
+    def showEvent(self, event):  # noqa: N802
+        super().showEvent(event)
+        self._refresh_icons()  # ekranın ölçeği belli: simgeler bu DPR'de keskin çizilir
+
+    def _palette_refreshed(self):
+        """ChromeDialog: tema/vurgu pencere açıkken değişti; renge bağlı simgeler yenilenir."""
+        self._refresh_icons()
 
     def load_settings(self):
         settings = self.settings_manager.load_settings()
-        
+
         lang = settings.get('language', AUTO_LANGUAGE)
         self.lang_combo.blockSignals(True)
         self.theme_combo.blockSignals(True)
         lang_idx = self.lang_combo.findData(lang)
         if lang_idx >= 0:
             self.lang_combo.setCurrentIndex(lang_idx)
-        
+
         theme = settings.get('theme', DEFAULT_SETTINGS['theme'])
         self.theme_combo.setCurrentIndex(self._theme_index_for(theme))
         self.lang_combo.blockSignals(False)
@@ -1057,7 +1043,7 @@ class SettingsDialog(ChromeDialog):
     def reject_and_restore(self):
         """Eski ad: `reject` ile aynı."""
         self.reject()
-    
+
     def check_for_updates(self):
         """Manuel güncelleme kontrolü"""
         if not self.update_checker:
@@ -1068,7 +1054,7 @@ class SettingsDialog(ChromeDialog):
         self._checking_updates = True
         self.update_check.start(t("checking_updates", self.lang))
         self.update_checker.check_for_updates(show_message=True)
-    
+
     def show_pending_update(self, version: str):
         """Yeni sürüm varsa "↑ Güncelle · vX" düğmesi durum metninin yerini alır (PulseTray'deki gibi)."""
         version = str(version or "")
@@ -1099,11 +1085,11 @@ class SettingsDialog(ChromeDialog):
             self.update_check.finish("new", t("update_available", self.lang))
         else:
             self.update_check.finish("ok", t("up_to_date", self.lang).format(version))
-    
+
     def on_check_failed(self):
         self._checking_updates = False
         self.update_check.finish("fail", t("update_check_failed", self.lang))
-    
+
     def save_and_close(self):
         lang_choice = self.lang_combo.currentData() or AUTO_LANGUAGE
         saved_theme = self.THEME_BY_INDEX[max(0, min(self.theme_combo.currentIndex(), 2))]
@@ -1123,25 +1109,25 @@ class SettingsDialog(ChromeDialog):
         # Temayı kalıcı olarak uygula
         target = self._get_current_theme_target()
         self.theme_manager.set_theme(target, self.selected_accent)
-        
+
         # Açılışta Başlat (Windows: Run kaydı; macOS/Linux: LaunchAgent / autostart)
         self._set_startup(self.start_at_login_check.isChecked())
-        
+
         # Bildirimleri güncelle ("Kaydedildi" geri bildirimini pencere kapandıktan sonra ana pencere verir)
         self.notification_manager.set_enabled(self.show_notif_check.isChecked())
         self.accept()
-    
+
     def _on_export_clicked(self):
         """Ayarları dışa aktar"""
         if hasattr(self.parent_window, 'export_settings'):
             self.parent_window.export_settings()
-    
+
     def _on_import_clicked(self):
         """Ayarları içe aktar"""
         if hasattr(self.parent_window, 'import_settings'):
             self.parent_window.import_settings()
             self.load_settings()
-    
+
     def _is_startup_enabled(self):
         return startup.is_enabled()
 
@@ -2133,6 +2119,8 @@ class MainWindow(QMainWindow):
         self._was_shown = False
         self._geometry_saved = None
         self._restore_window_geometry()
+        # Ekran düzeni / ölçek değişince (ekran ekle-çıkar, "Ekranları genişlet" geri alındı, RDP) yeni ekrana oturur
+        self.screen_refitter = ScreenRefitter(self, after_refit=self._after_screen_refit)
         self._install_window_shortcuts()
         
     def _on_system_scheme_changed(self, *_):
@@ -2377,6 +2365,20 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self._settle_geometry)
             QTimer.singleShot(500, self._settle_geometry)
         return super().event(event)
+
+    def _after_screen_refit(self):
+        """Ekran düzeni / ölçek değişti (bkz. `screen_refit`): yuvarlak köşe maskesi yeni ölçekte yeniden kurulur (aynı
+        bölge verilince Qt yerel maskeyi yenilemez; eski ölçekteki maske pencereyi kırpık gösteriyordu), asgari genişlik
+        yeniden hesaplanır ve büyüt düğmesinin glifi güncellenir."""
+        if hasattr(self, 'app_chrome'):
+            self.app_chrome.clearMask()
+            apply_rounded_mask(self.app_chrome, 12)
+        if not (self.isMaximized() or self.isFullScreen()):
+            self._fit_min_width()
+            need = self.size().expandedTo(self.minimumSize())
+            if need != self.size():
+                self.resize(need)
+        self._sync_maximize_button()
 
     def _settle_geometry(self):
         """Pencere asgari ölçüsünün altında ya da ekran dışında kalmasın.

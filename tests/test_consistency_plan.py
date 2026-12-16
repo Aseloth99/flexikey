@@ -19,7 +19,7 @@ from unittest import mock
 import _support  # noqa: F401  (offscreen Qt, proje kökü sys.path'te, kayıt defteri koruması)
 import _registry_guard
 
-from PyQt6.QtWidgets import QApplication, QFrame, QLabel, QWidget
+from PyQt6.QtWidgets import QApplication, QFrame, QWidget
 
 from src.gui import main_window as mw
 from src.gui import message_box
@@ -198,24 +198,26 @@ class SettingsWindowTests(unittest.TestCase):
         bar = dialog.findChildren(QWidget, "mb_title")[0]
         self.assertEqual((bar.close_btn.width(), bar.close_btn.height()), (34, 28))
 
-    def test_every_page_is_one_card_with_plain_section_headers(self):
+    def test_pages_have_a_plain_header_and_grouped_row_cards(self):
+        """Lumina 1.3 düzeni: sayfa başlığı sekmenin adı (nötr, simgesiz), ayarlar başlıklı gruplarda; her grup tek
+        kart, satırlar arasında ince çizgi. Hakkında sayfası başlık yerine kimlik kartıyla açılır."""
+        from src.gui.settings_rows import SettingGroup
+
         dialog = self._dialog()
-        self.assertEqual(len(dialog._page_cards), dialog.stack.count(), "sayfa başına tek kart")
-        margins = set()
+        headers = [dialog.general_header, dialog.appearance_header, dialog.backup_header]
+        self.assertEqual([h.text() for h in headers], [b.text() for b in dialog.nav_buttons[:3]])
+        for index, header in enumerate(headers):
+            self.assertEqual(header.objectName(), "section_header")
+            self.assertIs(dialog.stack.widget(index).layout().itemAt(0).widget(), header)
+            self.assertTrue(header.pixmap() is None or header.pixmap().isNull(), "başlıkta simge yok")
+        self.assertIs(dialog.stack.widget(dialog.PAGE_ABOUT).layout().itemAt(0).widget(), dialog.hero)
         for index in range(dialog.stack.count()):
-            page = dialog.stack.widget(index)
-            cards = [w for w in page.findChildren(QFrame) if w.objectName() == "card_frame"]
-            self.assertEqual(cards, [dialog._page_cards[index]], index)
-            layout = cards[0].layout()
-            m = layout.contentsMargins()
-            margins.add((m.left(), m.top(), m.right(), m.bottom(), layout.spacing()))
-            headers = [w for w in cards[0].findChildren(QLabel) if w.objectName() == "section_header"]
-            self.assertTrue(headers, index)
-            for header in headers:
-                self.assertTrue(header.text().strip())
-                self.assertIsNone(header.pixmap() if header.pixmap() and not header.pixmap().isNull() else None,
-                                  "başlıkta simge yok")
-        self.assertEqual(margins, {(16, 14, 16, 16, 10)}, "bütün sayfalarda aynı kart boşluğu")
+            groups = dialog.stack.widget(index).findChildren(SettingGroup)
+            self.assertTrue(groups, index)
+            for group in groups:
+                self.assertEqual(group.card.objectName(), "setting_card")
+                dividers = [w for w in group.card.findChildren(QFrame) if w.objectName() == "row_divider"]
+                self.assertEqual(len(dividers), len(group.rows) - 1)
         from src.utils.theme_manager import _build_palette, _build_qss
         import re
 
@@ -223,6 +225,9 @@ class SettingsWindowTests(unittest.TestCase):
         rule = re.search(r"QLabel#section_header\s*\{([^}]*)\}", _build_qss(p)).group(1)
         self.assertIn("font-size: 12pt", rule)
         self.assertIn(p["text"], rule, "nötr yazı rengi (vurgu değil)")
+        card = re.search(r"QFrame#setting_card\s*\{([^}]*)\}", _build_qss(p)).group(1)
+        self.assertIn(f"background-color: {p['raised']};", card)
+        self.assertIn("border-radius: 8px;", card)
 
     def test_accent_dots_are_28_px_and_the_default_one_says_so(self):
         for lang, suffix in (("tr", "(varsayılan)"), ("en", "(default)")):

@@ -283,7 +283,7 @@ class SettingsDialogTests(_Base):
             dialog, _ = self._dialog(pathlib.Path(raw), "dark", "en")
             self.assertEqual([dialog.theme_combo.itemText(i) for i in range(3)], ["System", "Dark", "Light"])
             self.assertEqual(dialog.start_at_login_check.text(), "Start at Login")
-            self.assertEqual(dialog.accent_name_label.text(), "(Cyan)")       # vurgu adı seçili dilde
+            self.assertEqual(dialog.accent_name_label.text(), "Cyan")         # vurgu adı seçili dilde (satırın sağında)
             self.assertEqual(dialog.auto_update_check.text(), "Check for Updates Automatically")
             self.assertEqual(dialog.auto_update_install.text(), "Install Updates Automatically")
 
@@ -1031,7 +1031,12 @@ class SharedLookTests(_Base):
             self.addCleanup(dialog.deleteLater)
             dialog.show()
             self.qapp.processEvents()
-            self.assertEqual((dialog.theme_combo.height(), dialog.lang_combo.height()), (36, 36))
+            dialog._switch_tab(dialog.PAGE_APPEARANCE)  # tema Görünüm sayfasında, dil Genel'de
+            self.qapp.processEvents()
+            self.assertEqual(dialog.theme_combo.height(), 36)
+            dialog._switch_tab(dialog.PAGE_GENERAL)
+            self.qapp.processEvents()
+            self.assertEqual(dialog.lang_combo.height(), 36)
             dialog.close()
 
     def test_combo_arrow_is_the_shared_chevron(self):
@@ -1382,27 +1387,33 @@ class SettingsNavTests(_Base):
         self.addCleanup(dialog.deleteLater)
         return dialog
 
-    def test_sidebar_has_checkable_nav_buttons_with_colored_icons(self):
-        from src.gui.toolbar_icons import menu_icon
+    def test_sidebar_has_checkable_nav_buttons_with_line_icons(self):
+        from src.gui.settings_icons import settings_icon
+        from src.utils.theme_manager import _nav_colors
 
         with tempfile.TemporaryDirectory() as raw, mock.patch.object(startup, "is_enabled", return_value=False):
             dialog = self._dialog(pathlib.Path(raw))
+            pal = dialog.theme_manager.get_palette()
+            active, idle = _nav_colors(pal)[1], pal["text_muted"]
             self.assertEqual(dialog.sidebar.objectName(), "sidebar")
-            self.assertEqual([b.text() for b in dialog.nav_buttons], ["Genel", "Yedekleme", "Güncellemeler"])
-            self.assertEqual(dialog.stack.count(), 3)
-            for btn, name in zip(dialog.nav_buttons, ("settings", "backup", "update")):
+            self.assertEqual([b.text() for b in dialog.nav_buttons], ["Genel", "Görünüm", "Yedekleme", "Hakkında"])
+            self.assertEqual(dialog.stack.count(), 4)
+            for index, (btn, name) in enumerate(zip(dialog.nav_buttons, ("general", "appearance", "backup", "about"))):
                 self.assertEqual(btn.objectName(), "nav_btn")
                 self.assertTrue(btn.isCheckable() and btn.autoExclusive())
                 btn.ensurePolished()   # stil sayfası uygulandıktan sonra da 38 px (genel düğmenin 32 px sınırı ezmesin)
                 self.assertEqual((btn.minimumHeight(), btn.maximumHeight()), (38, 38))
-                self.assertTrue(_same_icon(btn.icon(), menu_icon(name)), name)
-            self.assertEqual([b.isChecked() for b in dialog.nav_buttons], [True, False, False])
-            dialog.nav_buttons[2].click()
-            self.assertEqual(dialog.stack.currentIndex(), 2)
-            self.assertEqual([b.isChecked() for b in dialog.nav_buttons], [False, False, True])
-            # kartlar sayfalara dağıldı: güncelleme düğmesi Güncellemeler sayfasında
-            self.assertTrue(dialog.stack.widget(2).isAncestorOf(dialog.check_update_btn))
-            self.assertTrue(dialog.stack.widget(0).isAncestorOf(dialog.theme_combo))
+                # tek renk çizgi simge: seçili sekmede vurgu tonu, diğerlerinde soluk yazı rengi (Lumina 1.3)
+                self.assertTrue(_same_icon(btn.icon(), settings_icon(name, active if index == 0 else idle)), name)
+            self.assertEqual([b.isChecked() for b in dialog.nav_buttons], [True, False, False, False])
+            dialog.nav_buttons[3].click()
+            self.assertEqual(dialog.stack.currentIndex(), 3)
+            self.assertEqual([b.isChecked() for b in dialog.nav_buttons], [False, False, False, True])
+            self.assertTrue(_same_icon(dialog.nav_buttons[3].icon(), settings_icon("about", active)))
+            # güncelleme düğmesi Hakkında sayfasında, tema Görünüm'de, yedek Yedekleme'de
+            self.assertTrue(dialog.stack.widget(3).isAncestorOf(dialog.check_update_btn))
+            self.assertTrue(dialog.stack.widget(1).isAncestorOf(dialog.theme_combo))
+            self.assertTrue(dialog.stack.widget(2).isAncestorOf(dialog.export_btn))
             self.assertGreaterEqual(dialog.sidebar.width(), 150)
 
     def test_nav_rules_match_lumina(self):

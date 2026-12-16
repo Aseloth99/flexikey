@@ -826,6 +826,8 @@ def _build_qss(p: dict) -> str:
     chk_muted_path = get_checkmark_icon_path(p["text_muted"])
     chev_path = get_chevron_down_icon_path(p["text_muted"])
     nav_tint, nav_ink = _nav_colors(p)
+    # ayar kartı kenarı / satır çizgisi: yazı renginin kart zeminine hafif karışımı (MediaCompressor `chip_border`)
+    card_line = _mix(p["text"], p["raised"], 0.16 if p.get("is_dark") else 0.14)
     # kaydırma çubuğu: dört uygulamada aynı (MediaCompressor ölçüsü) — nötr tutamaç, üzerine gelince/basılıyken vurgu
     sb_track, sb_handle = ("#1f1f1f", "#575757") if p.get("is_dark") else ("#d8d8d8", "#a3a3a3")
     return f"""
@@ -1503,6 +1505,27 @@ def _build_qss(p: dict) -> str:
             border-left: 3px solid {p['accent']};
             font-weight: 700;
         }}
+
+        /* ── Ayarlar sayfaları (Lumina 1.3 düzeni, `settings_rows`): başlıklı gruplar = kart, her ayar bir satır
+           (simge + başlık + kısa açıklama + sağda kontrol), satırlar arasında ince çizgi. ── */
+        QStackedWidget#settingsStack, QWidget#settings_page, QWidget#setting_group {{ background: transparent; }}
+        QFrame#setting_card {{
+            background-color: {p['raised']};
+            border: 1px solid {card_line};
+            border-radius: 8px;
+        }}
+        QFrame#setting_card QWidget#setting_row, QFrame#setting_card QFrame#setting_row,
+        QFrame#setting_card QLabel, QFrame#setting_card QCheckBox {{ background: transparent; }}
+        QFrame#row_divider {{ background-color: {card_line}; border: none; }}
+        QLabel#group_caption {{
+            color: {p['text']}; font-size: 13px; font-weight: 600; padding-left: 2px; background: transparent;
+        }}
+        QLabel#row_title {{ color: {p['text']}; font-size: 13px; font-weight: 600; }}
+        QLabel#row_desc, QLabel#row_value {{ color: {p['text_muted']}; font-size: 12px; }}
+        QLabel#feature_text {{ color: {p['text']}; font-size: 13px; }}
+        QLabel#about_name {{ color: {p['text']}; font-size: 16px; font-weight: 700; }}
+        QLabel#about_version {{ color: {p['text_muted']}; font-size: 13px; font-weight: 500; }}
+        QLabel#sidebar_version {{ color: {p['text_muted']}; font-size: 12px; background: transparent; }}
 
         /* ── CheckBox:MediaCompressor / TransferTCP / Lumina ile aynı (18 px kutu, 5 px köşe, 1 px kenar,
            seçiliyken vurgu dolgu + beyaz tik; pasifte gri). Durum kuralları aynı özgüllükte, sıra önemli. ── */
