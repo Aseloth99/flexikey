@@ -113,16 +113,18 @@ class ChromeUpdateDialogTests(unittest.TestCase):
             self.assertFalse(dialog.isVisible())
             self.assertEqual(self.signals, {"accepted": 0, "deferred": 1, "cancelled": 0})
 
-    def test_downloading_escape_and_x_cancel_the_download_and_close(self):
+    def test_downloading_escape_and_x_close_but_the_download_goes_on(self):
         for close in (self.esc, self.x):
             self.signals.update(accepted=0, deferred=0, cancelled=0)
             dialog = self.make()
+            backgrounded = []
+            dialog.update_backgrounded.connect(lambda: backgrounded.append(1))
             dialog.update_btn.click()
             self.assertEqual(dialog.state, UpdateDialog.DOWNLOADING)
             self.assertEqual(self.signals["accepted"], 1)
             close(dialog)
             self.assertFalse(dialog.isVisible())
-            self.assertEqual((self.signals["cancelled"], self.signals["deferred"]), (1, 0))
+            self.assertEqual((self.signals["cancelled"], self.signals["deferred"], len(backgrounded)), (0, 0, 1))
 
     def test_installing_ignores_escape_and_x(self):
         dialog = self.make()

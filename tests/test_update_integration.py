@@ -145,6 +145,8 @@ class IntegrationCase(unittest.TestCase):
         self.app.update_dialog = self.dialog
         self.dialog.update_accepted.connect(self.app._on_dialog_update_accepted)
         self.dialog.update_cancelled.connect(self.app._cancel_update_download)
+        self.dialog.update_backgrounded.connect(self.app._background_update_download)
+        self.dialog.finished.connect(lambda *_: setattr(self.app, "update_dialog", None))
         self.dialog.show()
         return self.dialog
 
@@ -256,12 +258,29 @@ class DialogFlowTests(IntegrationCase):
                 self.app.update_dialog = None
         self.assertEqual(self.exe_bytes(), OLD)
 
+    def test_closing_while_downloading_finishes_and_installs_even_while_the_user_is_busy(self):
+        # Kullanıcı: "güncelleme penceresini kapattığımda indirme kesiliyor". Artık sürer ve bitince kurulur; "Şimdi
+        # Güncelle" denmişti, kullanıcı o an yazıyor olsa da (otomatik kurulum kapalıyken bekleme hiç bitmezdi) beklenmez.
+        self.pending("/slow", data=ZIP * 20)
+        self.app._is_idle_for_update = lambda: False
+        dialog = self.open_dialog()
+        dialog.update_btn.click()
+        self.assertTrue(self.wait_for(lambda: self.app._last_progress[0] > 0), "indirme başladı")
+        dialog.close()                                                     # Esc/X: indirme arka planda sürer
+        self.assertFalse(dialog.isVisible())
+        self.assertIsNone(self.app.update_dialog)
+        self.assertFalse(self.app._update_cancelled)
+        self.assertTrue(self.wait_for(lambda: self.quit_calls, 30), "indirme bitti, kuruldu, yeniden başlatıldı")
+        self.assertEqual(self.exe_bytes(), NEW)
+        self.app._schedule_auto_update.assert_not_called()
+        self.assertEqual(Handler.hits, ["/slow"], "tek indirme")
+
     def test_cancelling_while_downloading_never_installs_and_a_new_download_works(self):
         info = self.pending("/slow", data=ZIP * 20)
         dialog = self.open_dialog()
         dialog.update_btn.click()
         self.assertTrue(self.wait_for(lambda: self.app._last_progress[0] > 0), "indirme başladı")
-        dialog.close()                                                     # Esc/X = iptal + kapat
+        dialog.cancel_btn.click()                                          # İptal = iptal + kapat
         self.assertFalse(dialog.isVisible())
         self.assertTrue(self.app._update_cancelled)
         self.assertIsNone(self.app.download_thread)

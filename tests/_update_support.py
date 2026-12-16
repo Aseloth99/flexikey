@@ -64,6 +64,8 @@ def make_app(*, visible: bool = False, minimized: bool = False, lang: str = "tr"
     app._pending_update = pending
     app._ready_package = None
     app._update_cancelled = False
+    app._install_when_ready = False
+    app._update_requested = False
     app._last_progress = (0, 0, 0.0)
     app._auto_update_timer = None
     app._updating = False

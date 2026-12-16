@@ -46,6 +46,12 @@ class DialogTestCase(unittest.TestCase):
         dialog.update_accepted.connect(lambda: self.signals.__setitem__("accepted", self.signals["accepted"] + 1))
         dialog.update_deferred.connect(lambda: self.signals.__setitem__("deferred", self.signals["deferred"] + 1))
         dialog.update_cancelled.connect(lambda: self.signals.__setitem__("cancelled", self.signals["cancelled"] + 1))
+        self.backgrounded = 0
+
+        def _bg():
+            self.backgrounded += 1
+
+        dialog.update_backgrounded.connect(_bg)
         if show:
             dialog.show()
             self.addCleanup(dialog.hide)   # kurulum durumundaki pencere close() ile kapanmaz: gizle (modal kalmasın)
@@ -217,8 +223,9 @@ class CloseBehaviourTests(DialogTestCase):
         self.assertFalse(dialog.isVisible())
         self.assertEqual(self.signals["deferred"], 1)
 
-    def test_closing_while_downloading_cancels_and_closes_without_asking(self):
-        for how in ("escape", "x", "cancel_button"):
+    def test_closing_while_downloading_keeps_it_going_only_the_cancel_button_cancels(self):
+        # Kullanıcı pencereyi kapatınca indirmenin kesildiğini fark etti: Esc / X artık iptal değil (arka planda sürer).
+        for how, cancelled, backgrounded in (("escape", 0, 1), ("x", 0, 1), ("cancel_button", 1, 0)):
             with self.subTest(how=how):
                 self.signals.update(accepted=0, deferred=0, cancelled=0)
                 dialog = self.make()
@@ -230,7 +237,20 @@ class CloseBehaviourTests(DialogTestCase):
                 else:
                     dialog.cancel_btn.click()
                 self.assertFalse(dialog.isVisible())
-                self.assertEqual((self.signals["cancelled"], self.signals["deferred"]), (1, 0))
+                self.assertEqual((self.signals["cancelled"], self.signals["deferred"], self.backgrounded),
+                                 (cancelled, 0, backgrounded))
+
+    def test_the_window_says_it_can_be_closed_only_while_downloading(self):
+        dialog = self.make()
+        self.assertTrue(dialog.background_hint.isHidden())
+        dialog.update_btn.click()
+        self.assertFalse(dialog.background_hint.isHidden())
+        self.assertIn("kapatabilirsiniz", dialog.background_hint.text())
+        dialog.show_error("ağ")
+        self.assertTrue(dialog.background_hint.isHidden())
+        dialog.show_downloading()
+        dialog.show_installing()
+        self.assertTrue(dialog.background_hint.isHidden())
 
     def test_closing_while_installing_is_ignored(self):
         dialog = self.make()
@@ -333,9 +353,26 @@ class OpenFromAppTests(DialogTestCase):
         dialog = self.open(app)
         self.assertEqual(dialog.state, UpdateDialog.DOWNLOADING)
         self.assertEqual(dialog.progress_bar.value(), 50)
-        dialog.close()                                           # kapatınca indirme iptal
+        thread = app.download_thread
+        dialog.close()                                           # kapatınca indirme sürer (iptal değil)
+        app.update_installer.cancel.assert_not_called()
+        self.assertIs(app.download_thread, thread)
+        # Otomatik indirmeye bakıp kapatmak onu "şimdi kur"a çevirmez: yazarken yeniden başlatma olmasın, boşta kurulur
+        self.assertFalse(app._install_when_ready)
+        app.settings_manager.update.assert_not_called()          # ret sayılmaz
+
+    def test_a_user_started_download_closed_then_cancelled_after_reopening(self):
+        from _update_support import PendingJob
+        app = self.make_app()
+        app._update_requested = True                             # (pencerede "Şimdi Güncelle")
+        app.download_thread = PendingJob(None)
+        self.open(app).close()                                   # X: arka planda sürer
+        self.assertTrue(app._install_when_ready, "bitince boşta olmayı beklemeden kurulur")
+        again = self.open(app)                                   # yeniden açıldı: indirmeye katılır
+        self.assertEqual(again.state, UpdateDialog.DOWNLOADING)
+        again.cancel_btn.click()
+        self.assertFalse(app._install_when_ready, "iptal: kurulum isteği de kalkar")
         app.update_installer.cancel.assert_called_once()
-        self.assertIsNone(app.download_thread)
 
     def test_opening_during_an_install_shows_the_installing_state(self):
         from _update_support import PendingJob

@@ -40,7 +40,10 @@ class UpdateDialog(ChromeDialog):
     # Signals
     update_accepted = pyqtSignal()  # "Şimdi Güncelle" / "Tekrar dene"
     update_deferred = pyqtSignal()  # hiç başlatmadan kapatıldı ("Daha Sonra", Esc, X)
-    update_cancelled = pyqtSignal()  # indirme sürerken iptal edildi (pencere de kapanır)
+    update_cancelled = pyqtSignal()  # indirme sürerken İptal düğmesi (pencere de kapanır)
+    # İndirme sürerken Esc / X: pencere kapanır, indirme arka planda sürer (bitince kurulur). Eskiden bu da iptaldi;
+    # kullanıcı pencereyi kapatınca indirmenin kesildiğini fark etti.
+    update_backgrounded = pyqtSignal()
 
     def __init__(self, version: str, release_notes: str, is_mandatory: bool = False, parent=None,
                  lang: str | None = None, *, file_size=None, current_version: str | None = None):
@@ -50,6 +53,7 @@ class UpdateDialog(ChromeDialog):
         self.is_mandatory = is_mandatory
         self.file_size = file_size
         self._state = self.IDLE
+        self._cancel_requested = False
         if lang is None and parent is not None and hasattr(parent, 'lang'):
             lang = parent.lang
         elif lang is None and parent is not None and hasattr(parent, 'settings_manager'):
@@ -132,6 +136,14 @@ class UpdateDialog(ChromeDialog):
         self.progress_label.setObjectName("hint_label")
         layout.addWidget(self.progress_label)
 
+        # İndirme sürerken: pencerenin kapatılabileceğini söyler (indirme arka planda sürer)
+        self.background_hint = QLabel(t("update_background_hint", self.lang))
+        self.background_hint.setObjectName("hint_label")
+        self.background_hint.setVisible(False)
+        self.background_hint.setWordWrap(True)
+        self.background_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.background_hint)
+
         # Status label (for installation)
         self.status_label = QLabel()
         self.status_label.setVisible(False)
@@ -161,7 +173,7 @@ class UpdateDialog(ChromeDialog):
 
         # İptal (yalnızca indirme sürerken)
         self.cancel_btn = QPushButton(t("cancel", self.lang))
-        self.cancel_btn.clicked.connect(self.reject)
+        self.cancel_btn.clicked.connect(self._on_cancel)
         self.cancel_btn.setVisible(False)
         button_layout.addWidget(self.cancel_btn)
 
@@ -198,13 +210,23 @@ class UpdateDialog(ChromeDialog):
         self.show_downloading()
         self.update_accepted.emit()
 
+    def _on_cancel(self):
+        """İptal düğmesi (yalnızca indirme sürerken görünür): indirmeyi durdurur ve kapatır."""
+        self._cancel_requested = True
+        self.reject()
+
     def reject(self):
-        """Esc / X / İptal / Daha Sonra. İndirme sürerken iptal eder ve kapatır; kurulumda kapatmayı yok sayar."""
+        """Esc / X / İptal / Daha Sonra. Kurulumda kapatmayı yok sayar. İndirme sürerken yalnızca İptal düğmesi iptal
+        eder; Esc / X pencereyi kapatır, indirme arka planda sürer ve bitince kurulur."""
         if self._state == self.INSTALLING:
             return
         if self._state == self.DOWNLOADING:
             self._state = self.IDLE
-            self.update_cancelled.emit()
+            self.background_hint.setVisible(False)
+            if self._cancel_requested:
+                self.update_cancelled.emit()
+            else:
+                self.update_backgrounded.emit()
         elif self._state == self.IDLE and not self.is_mandatory:
             self.update_deferred.emit()
         super().reject()
@@ -212,11 +234,13 @@ class UpdateDialog(ChromeDialog):
     def _hide_progress(self):
         self.progress_bar.setVisible(False)
         self.progress_label.setVisible(False)
+        self.background_hint.setVisible(False)
         self.status_label.setVisible(False)
 
     def show_downloading(self):
         """İndirme başladı: ilerleme çubuğu + hız, "İptal" düğmesi."""
         self._state = self.DOWNLOADING
+        self._cancel_requested = False
         self.error_label.setVisible(False)
         self.update_btn.setVisible(False)
         self.later_btn.setVisible(False)
@@ -228,6 +252,7 @@ class UpdateDialog(ChromeDialog):
         self.progress_bar.setVisible(True)
         self.progress_label.setVisible(True)
         self.progress_label.setText(t("update_downloading", self.lang))
+        self.background_hint.setVisible(True)
 
     def update_download_progress(self, downloaded: int, total: int, speed_mbps: float):
         """
@@ -262,6 +287,7 @@ class UpdateDialog(ChromeDialog):
 
     def show_download_complete(self):
         """İndirme bitti (kurulum hemen başlayacak)."""
+        self.background_hint.setVisible(False)
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(100)
         self.progress_label.setText(t("update_download_done", self.lang))
@@ -271,6 +297,7 @@ class UpdateDialog(ChromeDialog):
         self._state = self.INSTALLING
         self.error_label.setVisible(False)
         self.progress_label.setVisible(False)
+        self.background_hint.setVisible(False)
         self.progress_bar.setRange(0, 0)       # belirsiz ilerleme
         self.progress_bar.setVisible(True)
 

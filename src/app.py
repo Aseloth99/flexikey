@@ -140,6 +140,10 @@ class FlexiKeyApp:
         self._pending_update = None
         self._ready_package = None             # {'version', 'path'}: indirilmiş ama henüz kurulmamış paket
         self._update_cancelled = False
+        # Kullanıcı "Şimdi Güncelle" dedi, sonra pencereyi kapattı: indirme bitince boşta olmayı beklemeden kurulur
+        # (otomatik kurulum kapalıyken bekleme hiç bitmezdi)
+        self._install_when_ready = False
+        self._update_requested = False         # indirmeyi kullanıcı başlattı ("Şimdi Güncelle"), otomatik değil
         self._last_progress = (0, 0, 0.0)      # pencere sonradan açılırsa ilerlemeyi hemen gösterir
         self._auto_update_timer = None
 
@@ -555,6 +559,7 @@ class FlexiKeyApp:
         info = self._pending_update
         if not info:
             return
+        self._update_requested = False
         self._start_update_download(info['version'], info['download_url'], info['file_size'], info['checksum'])
 
     # ------------------------------------------------------------------ güncelleme penceresi
@@ -593,6 +598,7 @@ class FlexiKeyApp:
         dialog.update_accepted.connect(self._on_dialog_update_accepted)
         dialog.update_deferred.connect(self._defer_update)
         dialog.update_cancelled.connect(self._cancel_update_download)
+        dialog.update_backgrounded.connect(self._background_update_download)
         dialog.finished.connect(lambda *_: self._on_dialog_finished(dialog))
         if self._download_running():
             # Sessiz (otomatik/zorunlu) indirme sürüyor: pencere ilerlemeyi gösterir
@@ -618,6 +624,7 @@ class FlexiKeyApp:
         if not info:
             return
         self._update_cancelled = False
+        self._update_requested = True
         if self._has_ready_package():
             # Paket zaten indirilmişti (kurulum, kullanıcı geri döndüğü için bekletilmişti): yeniden indirme
             self.update_dialog.show_download_complete()
@@ -696,6 +703,7 @@ class FlexiKeyApp:
     def _on_download_failed(self, error_message: str):
         """İndirme başarısız: pencere açıksa satır içi hata + "Tekrar dene"; değilse tepsi balonu."""
         self.download_thread = None
+        self._install_when_ready = False
         self._show_update_failure(error_message)
 
     def _show_update_failure(self, message: str):
@@ -712,7 +720,10 @@ class FlexiKeyApp:
         if not ready or self._update_cancelled or self._install_running():
             return
         info = self._pending_update or {}
-        if self.update_dialog is None and not info.get('is_mandatory') and not self._is_idle_for_update():
+        requested = bool(getattr(self, '_install_when_ready', False))
+        self._install_when_ready = False
+        if (self.update_dialog is None and not info.get('is_mandatory') and not requested
+                and not self._is_idle_for_update()):
             # Sessiz kurulumun indirmesi sürerken kullanıcı geri döndü (pencere açıldı / kısayol kullandı): şimdi
             # kurma, paket hazır bekler; yeniden boşta olunca (ya da "Güncelle" ile) kurulur
             log_info("Güncelleme indirildi ama uygulama kullanılıyor: kurulum boşta olunca yapılacak")
@@ -794,10 +805,18 @@ class FlexiKeyApp:
             self.settings_manager.update(declined_update_version=self._pending_update['version'])
             self.tray_manager.set_update_available(self._pending_update['version'])
 
+    def _background_update_download(self):
+        """İndirme sürerken pencere kapatıldı (Esc / X): indirme sürer, bitince kurulur; hata olursa tepsi balonu."""
+        log_info("Güncelleme penceresi kapatıldı: indirme arka planda sürüyor")
+        # Yalnızca kullanıcının başlattığı indirme boşta olmayı beklemeden kurulur. Süren otomatik indirmeye bakmak için
+        # açılıp kapatılan pencere onu hızlandırmaz: yazarken yeniden başlatma olmasın, boşta olunca kurulur.
+        self._install_when_ready = bool(getattr(self, '_update_requested', False))
+
     def _cancel_update_download(self):
-        """İndirme sürerken pencere kapatıldı/iptal edildi: indirme durur, kurulum YAPILMAZ (uygulama habersiz
-        yeniden başlamaz); hemen yeniden indirme başlatılabilir."""
+        """İndirme sürerken İptal düğmesi: indirme durur, kurulum YAPILMAZ (uygulama habersiz yeniden başlamaz);
+        hemen yeniden indirme başlatılabilir."""
         self._update_cancelled = True
+        self._install_when_ready = False
         if self._pending_update:
             # İptal de "şimdi değil" demektir: arkadan yeniden indirmeye kalkmasın
             self.settings_manager.update(declined_update_version=self._pending_update['version'])
