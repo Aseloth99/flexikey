@@ -162,6 +162,18 @@ def snapshot_clipboard(cb: Any, con: Any) -> ClipboardSnapshot:
     return snapshot
 
 
+def read_clipboard_text(cb: Any, con: Any) -> str:
+    """Panodaki duz metin (CF_UNICODETEXT); yoksa ''. Pano yalnizca okunur ve hemen birakilir ({{pano}} degiskeni)."""
+    fmt = getattr(con, "CF_UNICODETEXT", _CF_UNICODETEXT)
+    with open_clipboard(cb):
+        if not cb.IsClipboardFormatAvailable(fmt):
+            return ""
+        data = cb.GetClipboardData(fmt)
+    if isinstance(data, bytes):
+        data = data.decode("utf-16-le", errors="replace")
+    return str(data or "").split("\x00", 1)[0]
+
+
 def set_clipboard_rich_text(cb: Any, con: Any, html_fragment: str, plain_text: str) -> None:
     """Panoya HTML (CF_HTML, UTF-8 bayt) + duz metin yazar; pano her durumda kapatilir.
     Yalnizca yapistirma icin gecicidir: gizlilik isaretleriyle pano gecmisine / buluta girmez."""
@@ -170,6 +182,14 @@ def set_clipboard_rich_text(cb: Any, con: Any, html_fragment: str, plain_text: s
         cb.EmptyClipboard()
         cb.SetClipboardData(cb.RegisterClipboardFormat(HTML_FORMAT_NAME), html_bytes)
         cb.SetClipboardData(getattr(con, "CF_UNICODETEXT", _CF_UNICODETEXT), plain_text)
+        mark_private(cb)
+
+
+def set_clipboard_text(cb: Any, con: Any, text: str) -> None:
+    """Panoya yalnizca duz metin yazar (cok satirli genisletmeyi yapistirmak icin); gecmise / buluta girmez."""
+    with open_clipboard(cb):
+        cb.EmptyClipboard()
+        cb.SetClipboardData(getattr(con, "CF_UNICODETEXT", _CF_UNICODETEXT), text)
         mark_private(cb)
 
 
@@ -221,9 +241,18 @@ class Win32Clipboard:
         cb, con = self._modules()
         return snapshot_clipboard(cb, con)
 
+    def read_text(self) -> str:
+        cb, con = self._modules()
+        return read_clipboard_text(cb, con)
+
     def set_rich_text(self, html_fragment: str, plain_text: str) -> Optional[int]:
         cb, con = self._modules()
         set_clipboard_rich_text(cb, con, html_fragment, plain_text)
+        return clipboard_sequence_number(cb)
+
+    def set_text(self, text: str) -> Optional[int]:
+        cb, con = self._modules()
+        set_clipboard_text(cb, con, text)
         return clipboard_sequence_number(cb)
 
     def restore(self, snapshot: ClipboardSnapshot, token: Optional[int] = None) -> bool:
@@ -315,6 +344,10 @@ class QtClipboard:
     def snapshot(self) -> ClipboardSnapshot:
         return self._run(self._snapshot)
 
+    def read_text(self) -> str:
+        """Panodaki düz metin ({{pano}} değişkeni); GUI iş parçacığında okunur."""
+        return str(self._run(lambda: self._get_clipboard().text()) or "")
+
     def _snapshot(self) -> ClipboardSnapshot:
         snapshot = ClipboardSnapshot()
         mime = self._get_clipboard().mimeData()
@@ -354,6 +387,18 @@ class QtClipboard:
             mime = QMimeData()
             mime.setHtml(_ensure_html_charset(html_fragment))
             mime.setText(plain_text)
+            mime.setData(self.MARKER_FORMAT, token.encode("ascii"))
+            self._get_clipboard().setMimeData(mime)
+
+        self._run(apply)
+        return token
+
+    def set_text(self, text: str) -> str:
+        token = self._new_token()
+
+        def apply() -> None:
+            mime = QMimeData()
+            mime.setText(text)
             mime.setData(self.MARKER_FORMAT, token.encode("ascii"))
             self._get_clipboard().setMimeData(mime)
 

@@ -12,20 +12,26 @@ yıkıcı eylem onayı, eylem çalıştırma). Platforma özgü her şey arka u�
   win_input.py, win_hotkey.py  Windows'a özgü ctypes / RegisterHotKey
 """
 
+import contextlib
 import os
 import shutil
 import subprocess
 import threading
 import time
 import webbrowser
+from dataclasses import dataclass
+from typing import Dict, FrozenSet, List, NamedTuple, Optional
 
 from PyQt6.QtCore import QObject, QThread, pyqtSignal, QTimer, Qt, QUrl
 from PyQt6.QtWidgets import QApplication
 
 from src.core import clipboard_utils
 from src.core import input_backend
+from src.core import snippets
+from src.core.input_backend import ExpansionPlan
 from src.utils import platform_utils
 from src.core import system_commands
+from src.core import win_focus
 from src.core import win_input
 from src.core.action_policy import (
     DESTRUCTIVE_COMMANDS, shell_argv, shell_fallback_allowed, validate_user_command,
@@ -34,7 +40,7 @@ from src.utils.helpers import log_error, log_info, log_warning
 from src.core.input_injector import INPUT_INJECTOR, _InputInjector  # noqa: F401  (INPUT_INJECTOR: geriye uyumluluk)
 from src.core.launcher import CommandUnavailable, plan_launch
 from src.utils.locales import t
-from src.core.win_hotkey import WinHotkeyFilter, WinHotkeyTable, parse_win_hotkey
+from src.core.win_hotkey import MOD_ALT, MOD_CONTROL, WinHotkeyFilter, WinHotkeyTable, parse_win_hotkey
 
 # Gizlilik: zengin metin genişletme tamponu en çok bu kadar saniye hareketsiz kalabilir
 RICH_BUFFER_IDLE_SECONDS = 5.0
@@ -51,11 +57,46 @@ focused_control_is_password = win_input.focused_control_is_password
 # Windows konsol kodlaması
 win_input.ensure_utf8_console()
 
+# Hızlı Arama kısayolunun RegisterHotKey tablosundaki adı (kullanıcının kısayollarıyla karışamaz)
+SEARCH_HOTKEY_KEY = "\x00flexikey-search"
+# Hızlı Arama kısayolunun durumu (Ayarlar'da gösterilir)
+SEARCH_OFF, SEARCH_OK, SEARCH_TAKEN, SEARCH_OWN_CONFLICT, SEARCH_INVALID, SEARCH_UNAVAILABLE = (
+    "off", "ok", "taken", "conflict", "invalid", "unavailable")
+VK_SPACE = 0x20
+# Yazılan tuş akışında imlecin önü bilinmiyor (duraklama, imleç tuşu, kısayol): kelime karakteri varsayılır
+UNKNOWN_BEFORE = "_"
+
+
+class Composed(NamedTuple):
+    """Yazılacak son metin, imlecin sola gideceği adım ve metnin panodan yapıştırılıp yapıştırılmayacağı."""
+    text: str
+    left: int = 0
+    paste: bool = False
+
+
+@dataclass
+class FillInRequest:
+    """Alanları sorulacak değişkenli metin. Kısaltmayla geldiyse tetikleyici zaten silinmiştir: pencere kapanınca metin
+    ``target`` penceresine yazılır; İptal'de ``restore`` (yazılan tetikleyici ve boşluk) geri yazılır. Hızlı Arama'dan
+    geldiyse (``source='search'``) hiçbir şey silinmemiştir, İptal'de bir şey yazılmaz."""
+    trigger: str
+    replacement: str
+    is_rich: bool
+    fields: List[snippets.Field]
+    typed: str = ""
+    form: Optional[snippets.CaseForm] = None
+    target: int = 0
+    restore: str = ""
+    source: str = "expansion"
+    dynamic: bool = True
+
 
 class HotkeyWorker(QObject):
     """Klavye worker"""
 
     action_triggered = pyqtSignal(str, str, str, bool)  # type, value, shortcut, is_rich
+    # Değişkenli genişletmenin alanları sorulmalı (kanca iş parçacığından yayılır; arayüz iş parçacığında işlenir)
+    fill_in_requested = pyqtSignal(object)
 
     def __init__(self, backend=None, clipboard=None, platform=None):
         super().__init__()
@@ -82,6 +123,8 @@ class HotkeyWorker(QObject):
         self.rich_text_marker = ""  # Özel Unicode karakter (Private Use Area)
         self.is_pasting = False  # Rich text yapıştırma işlemi devam ediyor mu?
         self.pasting_lock = threading.Lock()  # Pasting flag için lock
+        self._injecting = 0           # arka ucun dağıtıcısı yazıyor (bkz. injecting)
+        self._buffer_bounded = False  # tampondaki kelimenin önünde sınır olduğu biliniyor mu
         self._refresh_lock = threading.Lock()  # Hook yenileme kilidi
         self._last_trigger = {}  # shortcut -> timestamp (cift tetiklemeyi engelle)
         self._trigger_lock = threading.Lock()
@@ -94,6 +137,21 @@ class HotkeyWorker(QObject):
         self.expand_in_remote_windows = False
         self.foreground_remote_client = win_input.foreground_remote_client   # testlerde değiştirilebilir
         self._remote_skip_logged = set()
+        # Genişletme yapılmayan programlar (küçük harfli .exe adları; ayar: excluded_apps)
+        self.excluded_apps: FrozenSet[str] = frozenset()
+        self.foreground_exe_name = win_input.foreground_exe_name           # testlerde değiştirilebilir
+        self.foreground_window = win_focus.foreground_window               # alan doldurma: metnin döneceği pencere
+        self._excluded_skip_logged = set()
+        # Kayıt seçenekleri (harf uyumu, boşluk beklemeden, değişkenler) ve tetikleyici çözüm tablosu
+        self.expansion_options: Dict[str, snippets.Options] = {}
+        self._index = snippets.TriggerIndex()
+        self._typed_immediate_len = 0
+        # Hızlı Arama ya da alan doldurma penceresi açıkken (oraya yazılırken) genişletme yapılmaz
+        self.popup_active = False
+        # Alanları soracak arayüz bağlı mı (yoksa alanlar varsayılan değerleriyle doldurulur)
+        self.fill_in_supported = False
+        # Harf uyumunda metinden anlaşılamayan durumda Türkçe kural (arayüz dili Türkçe)
+        self.default_turkish = True
 
     def _make_hotkey_callback(self, action_type: str, action_value: str, shortcut: str, is_rich: bool):
         """Hotkey callback oluştur — ayni kisayol 400ms icinde tekrar tetiklenmez"""
@@ -342,15 +400,41 @@ class HotkeyWorker(QObject):
         return doc.toPlainText()
 
     def _add_native_abbreviation(self, trigger: str, replacement: str):
-        """Arka ucun kendi düz metin kısaltması; öndeki pencere uzak masaüstüyse atlanır."""
+        """Arka ucun kendi düz metin kısaltması; genişletmeye izin yoksa (uzak masaüstü, genişletme yapılmayan program)
+        atlanır. Seçenekli kayıtlar (harf uyumu, boşluk beklemeden, değişkenler) arka ucun esnek yolundan geçer: ne
+        yazılacağını bu nesne söyler."""
+        if self._has_options(trigger):
+            self.backend.add_abbreviation(trigger, replacement, router=self)
+            return
         self.backend.add_abbreviation(trigger, replacement, allow=self._expansion_allowed)
 
-    def _expansion_allowed(self) -> bool:
-        """Öndeki pencere bir uzak masaüstü istemcisiyse (ayar kapalıyken) False.
+    def _has_options(self, trigger: str) -> bool:
+        options = self.expansion_options.get(trigger)
+        return options is not None and not options.is_default
 
-        O pencerede yazılan metin karşı bilgisayara gider; orada da FlexiKey çalışıyorsa iki taraf birden geri silip
-        yazar ve harfler birbirine karışır. Atlanan kısaltma yazıldığı gibi kalır, karşıdaki FlexiKey genişletir.
+    def set_excluded_apps(self, names) -> None:
+        """Genişletme yapılmayan programlar (.exe adları; büyük/küçük harf ve klasör fark etmez)."""
+        self.excluded_apps = frozenset(win_focus.exe_name(n) for n in (names or ()) if win_focus.exe_name(n))
+        self._excluded_skip_logged = set()
+
+    def _expansion_allowed(self) -> bool:
+        """Genişletme şimdi yapılabilir mi?
+
+        * FlexiKey'in Hızlı Arama / alan doldurma penceresi açıksa hayır (oraya yazılan metin genişlemesin).
+        * Öndeki program "genişletme yapılmayan programlar" listesindeyse hayır.
+        * Öndeki pencere bir uzak masaüstü istemcisiyse (ayar kapalıyken) hayır: o pencerede yazılan metin karşı
+          bilgisayara gider; orada da FlexiKey çalışıyorsa iki taraf birden geri silip yazar ve harfler birbirine
+          karışır. Atlanan kısaltma yazıldığı gibi kalır, karşıdaki FlexiKey genişletir.
         Günlüğe program başına bir kez, içeriksiz yazılır."""
+        if self.popup_active:
+            return False
+        if self.excluded_apps:
+            exe = self.foreground_exe_name()
+            if exe and exe in self.excluded_apps:
+                if exe not in self._excluded_skip_logged:
+                    self._excluded_skip_logged.add(exe)
+                    log_info(f"Genişletme yapılmayan program ({exe}) öndeyken kısaltmalar genişletilmiyor")
+                return False
         if self.expand_in_remote_windows:
             return True
         client = self.foreground_remote_client()
@@ -421,11 +505,20 @@ class HotkeyWorker(QObject):
             with self.buffer_lock:
                 self.buffer = ""
 
-    def add_expansion(self, trigger: str, replacement: str, is_rich: bool = False):
-        """Metin genişletme ekle"""
+    def add_expansion(self, trigger: str, replacement: str, is_rich: bool = False, options=None):
+        """Metin genişletme ekle. options: snippets.Options (harf uyumu, boşluk beklemeden, değişkenler); yoksa eskisi gibi.
+        Zengin metinde harf uyumu yoktur."""
         try:
             if trigger in self.expansions:
                 self.remove_expansion(trigger)
+
+            options = options if isinstance(options, snippets.Options) else snippets.Options()
+            if is_rich and options.adapt_case:
+                options = options._replace(adapt_case=False)
+            if options.is_default:
+                self.expansion_options.pop(trigger, None)
+            else:
+                self.expansion_options[trigger] = options
 
             if is_rich:
                 # Rich text için: HTML'i clipboard'a kopyalayıp yapıştırma stratejisi
@@ -448,6 +541,153 @@ class HotkeyWorker(QObject):
 
         except Exception as e:
             log_error(f"Genisletme hatasi {trigger}", e)
+        finally:
+            self._rebuild_index()
+
+    # ---------------------------------------------------------------- esnek genişletme (seçenekli kayıtlar)
+    def _rebuild_index(self) -> None:
+        """Tetikleyici çözüm tablosu: kayıtlı TÜM genişletmeler (seçeneksizler birebir eşleşmede öncelik için) +
+        harf uyumlu kayıtların büyük harfli biçimleri. Değişmez nesne olarak değiştirilir (kanca iş parçacığı okur)."""
+        entries = []
+        for trigger, (_replacement, is_rich) in list(self.expansions.items()):
+            options = self.expansion_options.get(trigger) or snippets.Options()
+            entries.append((trigger, options.adapt_case and not is_rich, options.immediate))
+        index = snippets.build_index(entries)
+        typed_path = set(self.rich_expansions) | set(self.typed_expansions)
+        longest = max((len(key) for key, hit in index.immediate.items() if hit.trigger in typed_path), default=0)
+        self._index = index
+        self._typed_immediate_len = longest + 1 if longest else 0   # +1: tetikleyiciden önceki karakter (kelime sınırı)
+
+    def resolve_typed(self, word: str, immediate: bool) -> Optional[snippets.Hit]:
+        """Arka ucun dağıtıcısı sorar: yazılan kelime (Boşlukta) ya da karakter dizisinin sonu (boşluk beklemeyenler)
+        hangi genişletmeye gider? Birebir tetikleyici önce gelir; yoksa harf uyumlu bir kaydın büyük harfli biçimi."""
+        index = self._index
+        return index.match_suffix(word) if immediate else index.match_word(word)
+
+    def plan_expansion(self, hit: snippets.Hit, immediate: bool) -> Optional[ExpansionPlan]:
+        """Eşleşen genişletme için yapılacak iş (kanca iş parçacığında çağrılır); genişletilmeyecekse None.
+
+        Alanlı (doldurulacak) metinde tetikleyici silinir ve alan penceresi açtırılır (``fill_in_requested``); metin
+        pencere kapanınca yazılır. Hata yazmayı engellemez: değişkenler doldurulamazsa metin olduğu gibi yazılır."""
+        if not self.running:
+            return None
+        entry = self.expansions.get(hit.trigger)
+        if entry is None or not self._expansion_allowed():
+            return None
+        replacement, is_rich = entry
+        options = self.expansion_options.get(hit.trigger) or snippets.Options()
+        fields = snippets.fields_of(replacement) if options.dynamic else []
+        if fields and self.fill_in_supported:
+            request = FillInRequest(
+                trigger=hit.trigger, replacement=replacement, is_rich=is_rich, fields=fields, typed=hit.typed,
+                form=hit.form, target=self.foreground_window(), restore=hit.typed + ("" if immediate else " "),
+            )
+            return ExpansionPlan("", 0, after=lambda request=request: self.fill_in_requested.emit(request))
+        composed = self.compose(replacement, is_rich, options.dynamic, hit.form)
+        return ExpansionPlan(composed.text, composed.left, rich=is_rich, paste=composed.paste)
+
+    def compose(self, replacement: str, is_rich: bool, dynamic: bool, form=None,
+                values: Optional[Dict[str, str]] = None) -> Composed:
+        """Yazılacak son metin ve imlecin sola gideceği adım: değişkenler doldurulur (dynamic), harf uyumu uygulanır
+        (düz metin), imleç işareti çıkarılır. Zengin metinde metin HTML olarak kalır; adım düz metinden sayılır.
+        Panodan satır sonu geldiyse düz metin de yapıştırılır (paste): satırlar Enter tuşuyla yazılmaz."""
+        text = replacement
+        clip_lines = []
+
+        def clipboard() -> str:
+            value = self._read_clipboard_text()
+            if len(value) > snippets.MAX_CLIPBOARD_CHARS:
+                log_warning(f"Pano metni {len(value)} karakter; ilk {snippets.MAX_CLIPBOARD_CHARS} karakteri kullanıldı")
+            clip_lines.append("\n" in snippets.normalize_newlines(value[:snippets.MAX_CLIPBOARD_CHARS]))
+            return value
+
+        if dynamic:
+            try:
+                text = snippets.render(text, clipboard=clipboard, values=values, rich=is_rich)
+            except Exception as exc:
+                log_error("Değişkenler doldurulamadı; metin olduğu gibi yazılıyor", exc)
+                text = replacement
+        if form is not None and not is_rich:
+            text = snippets.adapt_case(text, form, self.default_turkish)
+        if not is_rich:
+            plain, left = snippets.split_cursor(text)
+            return Composed(plain, left, paste=any(clip_lines) and "\n" in plain)
+        if snippets.CURSOR_MARK not in text:
+            return Composed(text, 0)
+        _plain, left = snippets.split_cursor(self._html_to_plain_text(text))
+        return Composed(text.replace(snippets.CURSOR_MARK, ""), left)
+
+    def complete_fill_in(self, request: FillInRequest, values: Dict[str, str]) -> Composed:
+        """Alanlar girildi: yazılacak metin ve imleç adımı (tarih/pano şimdiki değerle)."""
+        return self.compose(request.replacement, request.is_rich, request.dynamic, request.form, values)
+
+    def _read_clipboard_text(self) -> str:
+        """{{pano}}: panodaki düz metin (okunamazsa boş)."""
+        try:
+            reader = getattr(self._get_clipboard(), "read_text", None)
+            return str(reader() or "") if callable(reader) else ""
+        except Exception as exc:
+            log_warning(f"Pano okunamadı ({type(exc).__name__}); {{{{pano}}}} boş yazılıyor")
+            return ""
+
+    def deliver(self, text: str, left: int = 0, rich: bool = False, paste: bool = False) -> None:
+        """Metni öndeki pencereye yazar (zengin metin ve `paste` istenen düz metin yapıştırılır) ve imleci `left` adım
+        sola götürür. Arka plan iş parçacığında çağrılmalıdır."""
+        if rich:
+            self._paste_rich_text(text)
+        elif text and paste:
+            self._paste_plain_text(text)
+        elif text:
+            self._type_plain_replacement(text)
+        if left > 0:
+            self.backend.press_left(left)
+
+    def _paste_plain_text(self, text: str) -> None:
+        """Düz metni panodan yapıştırır; önceki pano içeriği geri yüklenir. Pano kullanılamazsa metin yazılır."""
+        clipboard = snapshot = token = None
+        clipboard_changed = False
+        with self.pasting_lock:
+            self.is_pasting = True
+        try:
+            clipboard = self._get_clipboard()
+            try:
+                snapshot = clipboard.snapshot()
+            except Exception as snap_error:
+                log_error("Pano içeriği kaydedilemedi (geri yüklenmeyecek)", snap_error)
+            clipboard_changed = True
+            token = clipboard.set_text(text)
+            time.sleep(0.15)
+            self.backend.send(self.backend.paste_keys)
+            time.sleep(min(0.15 + len(text) / 10000, 0.5))
+        except Exception as exc:
+            log_error("Metin yapıştırılamadı, yazılıyor", exc)
+            try:
+                self.backend.write(text)
+            except Exception as write_error:
+                log_error("Metin yazılamadı", write_error)
+        finally:
+            if clipboard_changed and snapshot is not None:
+                clipboard.restore(snapshot, token)
+            with self.pasting_lock:
+                self.is_pasting = False
+            self._buffer_clear()
+
+    @contextlib.contextmanager
+    def injecting(self):
+        """Arka ucun esnek dağıtıcısı yazarken (Windows): yazılan karakterler yazılan tuş akışına (zengin yola) girip
+        bir genişletmeyi yeniden tetiklemesin. O yol dinlenmiyorsa beklenmez."""
+        if not self._has_buffered_expansions():
+            yield
+            return
+        with self.pasting_lock:
+            self._injecting += 1
+        try:
+            yield
+        finally:
+            time.sleep(0.15)      # dinleyici enjekte edilen tuşları biraz geç görür
+            with self.pasting_lock:
+                self._injecting -= 1
+            self._buffer_clear()
 
     def _ensure_typed_listener(self):
         if self.pynput_listener is None:
@@ -460,13 +700,34 @@ class HotkeyWorker(QObject):
         return bool(self.rich_expansions or self.typed_expansions)
 
     def _max_rich_trigger_length(self) -> int:
-        """Tamponda tutulacak en çok karakter: en uzun (zengin veya yazılan-düz) tetikleyici."""
-        return max((len(trigger) for trigger in (*self.rich_expansions, *self.typed_expansions)), default=0)
+        """Tamponda tutulacak en çok karakter: en uzun (zengin veya yazılan-düz) tetikleyici; boşluk beklemeyen bir
+        tetikleyici varsa ondan bir fazlası (önceki karakter kelime sınırı denetimi için gerekir)."""
+        longest = max((len(trigger) for trigger in (*self.rich_expansions, *self.typed_expansions)), default=0)
+        return max(longest, self._typed_immediate_len) if longest else 0
 
-    def _buffer_clear(self):
+    def _buffer_clear(self, bounded: bool = True):
+        """Kelimeyi bitirir. bounded: imlecin önünde kelime sınırı olduğu biliniyor (boşluk, Enter, genişletme sonu);
+        False: bilinmiyor (imleç tuşu, kısayol, duraklama) — boşluk beklemeyen tetikleyici önce bir sınır ister."""
         with self.buffer_lock:
             self.buffer = ""
             self._word_overflow = False
+            self._buffer_bounded = bounded
+            if bounded:
+                self._buffer_last_time = time.monotonic()
+
+    def _buffer_backspace(self) -> None:
+        """Geri Silme: kelimenin son karakteri gider; kelime boşsa önündeki (bilinmeyen) metin siliniyordur."""
+        with self.buffer_lock:
+            if self.buffer:
+                self.buffer = self.buffer[:-1]
+            else:
+                self._buffer_bounded = False
+
+    def _shortcut_down(self) -> bool:
+        """Windows: Ctrl/Alt/Win (AltGr değil) basılı mı? pynput'un Windows dinleyicisi bunu ayırmaz (macOS/Linux
+        dinleyicisi kısayol tuşlarını zaten 'shortcut' olarak bildirir)."""
+        key_down = getattr(self.backend, 'key_down', None)
+        return callable(key_down) and input_backend.shortcut_modifier_down(key_down)
 
     def _buffer_append(self, char: str, now: float = None) -> bool:
         """Yazılan karakteri tampona ekler. Gizlilik kuralları:
@@ -478,12 +739,13 @@ class HotkeyWorker(QObject):
         now = time.monotonic() if now is None else now
         max_length = self._max_rich_trigger_length()
         if max_length == 0 or self._focus_is_password_field():
-            self._buffer_clear()
+            self._buffer_clear(bounded=False)
             return False
         with self.buffer_lock:
-            if self.buffer and now - self._buffer_last_time > RICH_BUFFER_IDLE_SECONDS:
+            if now - self._buffer_last_time > RICH_BUFFER_IDLE_SECONDS:
                 self.buffer = ""
                 self._word_overflow = False
+                self._buffer_bounded = False    # duraklama: imleç başka bir yere gitmiş olabilir
             combined = self.buffer + char
             if len(combined) > max_length:
                 self._word_overflow = True      # kelimenin başı tampondan düştü
@@ -500,6 +762,8 @@ class HotkeyWorker(QObject):
             self._taken_word_overflow = self._word_overflow and not stale
             self.buffer = ""
             self._word_overflow = False
+            self._buffer_bounded = True       # Boşluk: kelime sınırı
+            self._buffer_last_time = now
         return word
 
     def expire_buffer(self, now: float = None) -> bool:
@@ -519,16 +783,54 @@ class HotkeyWorker(QObject):
         "test" ve "st" varsa "test"). Düz (yazılan-metin): kelimenin TAMAMI tetikleyici olmalı
         (keyboard.add_abbreviation ile aynı anlam; kelimenin başı tampondan düştüyse eşleşmez)."""
         best = None
-        if word in self.rich_expansions:
+        if word in self.rich_expansions and not self._has_options(word):
             best = (word, self.rich_expansions[word], True)
         else:
             for trigger, html in self.rich_expansions.items():
+                if self._has_options(trigger):
+                    continue      # seçenekli kayıt: tam kelime, esnek yol (_typed_hit)
                 if word.endswith(trigger) and (best is None or len(trigger) > len(best[0])):
                     best = (trigger, html, True)
-        if word in self.typed_expansions and not self._taken_word_overflow:
+        if word in self.typed_expansions and not self._taken_word_overflow and not self._has_options(word):
             if best is None or len(word) > len(best[0]):
                 best = (word, self.typed_expansions[word], False)
         return best
+
+    def _typed_hit(self, word: str, immediate: bool) -> Optional[snippets.Hit]:
+        """Yazılan tuş akışı yolundaki (zengin metin; macOS/Linux'ta düz metin) seçenekli bir kayıt eşleşiyor mu?"""
+        hit = self.resolve_typed(word, immediate)
+        if hit is None or not self._has_options(hit.trigger):
+            return None
+        if hit.trigger not in self.rich_expansions and hit.trigger not in self.typed_expansions:
+            return None       # yerel arka uç (Windows düz metin) kendisi genişletir
+        return hit
+
+    def _fire_typed(self, hit: snippets.Hit, immediate: bool) -> None:
+        plan = self.plan_expansion(hit, immediate)
+        if plan is None:
+            return
+        threading.Thread(target=self._perform_planned, args=(hit, immediate, plan), daemon=True).start()
+
+    def _perform_planned(self, hit: snippets.Hit, immediate: bool, plan: ExpansionPlan) -> None:
+        """Yazılan tuş akışı yolunda seçenekli genişletme: tetikleyici (ve Boşluk) silinir, metin yazılır ya da
+        yapıştırılır, imleç yerine gider, sonra plan.after (alan penceresi)."""
+        try:
+            time.sleep(0.1)
+            with self.pasting_lock:
+                self.is_pasting = True
+            for _ in range(len(hit.typed) + (0 if immediate else 1)):
+                self.backend.press_and_release('backspace')
+                time.sleep(0.02)
+            time.sleep(0.05)
+            self.deliver(plan.text, plan.left, plan.rich, plan.paste)
+            if plan.after is not None:
+                plan.after()
+        except Exception as exc:
+            log_error("Genişletme yazılamadı", exc)
+        finally:
+            with self.pasting_lock:
+                self.is_pasting = False
+            self._buffer_clear()
 
     def _type_plain_replacement(self, text: str):
         """Düz metni yazar; yazılan karakterler tampona girip genişletmeyi yeniden tetiklemesin."""
@@ -575,27 +877,48 @@ class HotkeyWorker(QObject):
                 self.is_pasting = False
 
     def _on_typed_key(self, kind: str, char):
-        """Yazılan tuş akışı geri çağrısı (kind: char | space | enter | other). Sessizce devam eder."""
+        """Yazılan tuş akışı geri çağrısı (kind: char | space | enter | backspace | nav | shortcut | other; bkz.
+        input_backend.classify_pynput_key). Sessizce devam eder."""
         if not self.running:
             return
 
         try:
-            # Yapıştırma işlemi devam ediyorsa karakterleri ignore et
+            # Yapıştırma ya da dağıtıcının yazması devam ediyorsa karakterleri ignore et
             with self.pasting_lock:
-                if self.is_pasting:
+                if self.is_pasting or self._injecting:
                     return
 
-            # Karakter tuşları için buffer'a ekle
+            if kind == 'char' and char and self._shortcut_down():
+                kind = 'shortcut'       # Ctrl+Z, Ctrl+V…: yazı değil
+
+            # Karakter tuşları için buffer'a ekle; boşluk beklemeyen seçenekli kayıt varsa hemen dene
             if kind == 'char' and char:
-                self._buffer_append(char)
+                if self._buffer_append(char) and self._typed_immediate_len:
+                    with self.buffer_lock:
+                        word = self.buffer if self._buffer_bounded else UNKNOWN_BEFORE + self.buffer
+                    hit = self._typed_hit(word, immediate=True)
+                    if hit is not None:
+                        self._buffer_clear()
+                        self._fire_typed(hit, immediate=True)
 
             # Enter genişletmez (çok satırlı alanda satır sonu ekler; geri silme tetikleyici yerine onu silerdi):
             # yalnızca kelimeyi bitirir
             elif kind == 'enter':
                 self._buffer_clear()
 
+            elif kind == 'backspace':
+                self._buffer_backspace()
+
+            # İmleç tuşu ya da kısayol: kelime biter, imlecin önü bilinmez
+            elif kind in ('nav', 'shortcut'):
+                self._buffer_clear(bounded=False)
+
             # Space tuşuna basıldığında kontrol et
             elif kind == 'space':
+                if self._shortcut_down():
+                    # Ctrl/Alt/Win+Space bir kısayoldu (Boşluk yazılmadı): genişletilmez
+                    self._buffer_clear(bounded=False)
+                    return
                 if not self._has_buffered_expansions():
                     # Buffer'ı temizle (yeni kelime için)
                     self._buffer_clear()
@@ -607,6 +930,11 @@ class HotkeyWorker(QObject):
 
                 # Kelime boşsa işlem yapma
                 if not current_word:
+                    return
+
+                hit = None if self._taken_word_overflow else self._typed_hit(current_word, immediate=False)
+                if hit is not None:
+                    self._fire_typed(hit, immediate=False)
                     return
 
                 found = self._find_buffered_expansion(current_word)
@@ -650,6 +978,9 @@ class HotkeyWorker(QObject):
                 del self.rich_expansions[trigger]
         except Exception as e:
             log_error(f"Genisletme silme hatasi {trigger}", e)
+        finally:
+            self.expansion_options.pop(trigger, None)
+            self._rebuild_index()
 
     def clear_all(self):
         """Tüm kısayolları temizle (genişletmeleri KORUR)"""
@@ -723,6 +1054,11 @@ class HotkeyManager(QObject):
     action_executed = pyqtSignal(str, str)
     # Girdi arka ucunun durumu değişti (BackendStatus): arayüz uyarı bandını günceller
     input_status_changed = pyqtSignal(object)
+    # Değişkenli genişletmenin alanları sorulmalı (FillInRequest); arayüz iş parçacığında yayılır
+    fill_in_requested = pyqtSignal(object)
+    # Hızlı Arama kısayoluna basıldı
+    search_requested = pyqtSignal()
+    tray_search_requested = pyqtSignal()   # tepsi menüsünden: metin en son kullanılan programa yazılır
 
     def __init__(self, backend=None, platform=None, clipboard=None):
         super().__init__()
@@ -737,10 +1073,15 @@ class HotkeyManager(QObject):
             self.execute_action,
             Qt.ConnectionType.QueuedConnection
         )
+        # kanca iş parçacığından gelen istek arayüz iş parçacığına sinyalden sinyale aktarılır (bkz. emit-connect notu)
+        self.worker.fill_in_requested.connect(self.fill_in_requested, Qt.ConnectionType.QueuedConnection)
 
         self._win_hotkeys = WinHotkeyTable()
         self._win_filter = WinHotkeyFilter(self._on_os_hotkey)
         self._filter_installed = False
+        # Hızlı Arama kısayolu (yalnızca Windows, RegisterHotKey; başka programın ya da kullanıcının kısayolunu çalmaz)
+        self._search_shortcut = ""
+        self.search_state = SEARCH_OFF
 
         # Modifier durumunu tazelemek icin periyodik yenileme (10 dakika, sessiz)
         self._refresh_timer = QTimer(self)
@@ -778,10 +1119,62 @@ class HotkeyManager(QObject):
 
     def set_language(self, lang: str) -> None:
         self.lang = lang
+        self.worker.default_turkish = lang != "en"
 
     def set_expand_in_remote_windows(self, enabled: bool) -> None:
         """Açıkken uzak masaüstü pencerelerinde de genişletilir (karşı bilgisayarda FlexiKey yoksa)."""
         self.worker.expand_in_remote_windows = bool(enabled)
+
+    def set_excluded_apps(self, names) -> None:
+        """Bu programlar öndeyken kısaltmalar genişletilmez (.exe adları)."""
+        self.worker.set_excluded_apps(names)
+
+    def set_popup_active(self, active: bool) -> None:
+        """FlexiKey'in Hızlı Arama / alan doldurma penceresi açık: oraya yazılan kısaltmalar genişlemez."""
+        self.worker.popup_active = bool(active)
+
+    def enable_fill_in(self, enabled: bool = True) -> None:
+        """Alan doldurma penceresini açacak arayüz bağlandı (yoksa alanlar varsayılan değerleriyle doldurulur)."""
+        self.worker.fill_in_supported = bool(enabled)
+
+    # ---------------------------------------------------------------- Hızlı Arama kısayolu
+    @property
+    def search_shortcut(self) -> str:
+        return self._search_shortcut
+
+    def set_search_hotkey(self, shortcut: str) -> str:
+        """Hızlı Arama kısayolunu ayarlar ('' = kapalı) ve durumu döndürür (SEARCH_*). Kullanıcının aynı tuşlu bir
+        kısayolu varsa o kazanır; başka bir program tuşu tutuyorsa alınmaz (çalınmaz)."""
+        self._search_shortcut = (shortcut or "").strip()
+        return self._sync_search_hotkey()
+
+    def _sync_search_hotkey(self) -> str:
+        table = self._win_hotkeys
+        if table.has(SEARCH_HOTKEY_KEY):
+            table.unregister(SEARCH_HOTKEY_KEY)
+        shortcut = self._search_shortcut
+        if not shortcut:
+            state = SEARCH_OFF
+        elif not platform_utils.is_windows(self._platform):
+            state = SEARCH_UNAVAILABLE
+        else:
+            normalized = self.worker._normalize_shortcut(shortcut)
+            parsed = parse_win_hotkey(normalized)
+            own = {"".join(self.worker._normalize_shortcut(s).split()) for s in self.worker.hotkeys}
+            if parsed is None or not parsed[0]:
+                state = SEARCH_INVALID          # değiştiricisiz tek tuş Hızlı Arama olamaz (yazmayı engellerdi)
+            elif "".join(normalized.split()) in own:
+                state = SEARCH_OWN_CONFLICT
+            elif not table.hwnd:
+                state = SEARCH_UNAVAILABLE      # pencere henüz bağlanmadı; attach_window sonrası yeniden denenir
+            elif table.register(SEARCH_HOTKEY_KEY, *parsed) is None:
+                state = SEARCH_TAKEN
+            else:
+                state = SEARCH_OK
+        if state != self.search_state:
+            log_info(f"Hızlı Arama kısayolu: {shortcut or '-'} ({state})")
+        self.search_state = state
+        return state
 
     # ---------------------------------------------------------------- ortam / arka uç durumu
     def recheck_environment(self) -> bool:
@@ -817,9 +1210,41 @@ class HotkeyManager(QObject):
         if app is not None and not self._filter_installed:
             app.installNativeEventFilter(self._win_filter)
             self._filter_installed = True
+        if self._search_shortcut and self.search_state != SEARCH_OK:
+            self._sync_search_hotkey()
+
+    def request_tray_search(self) -> None:
+        """Tepsi menüsünden Hızlı Arama (kısayol atanmamış olsa da açılır)."""
+        self.tray_search_requested.emit()
+
+    def _search_key_is_altgr_typing(self) -> bool:
+        """Hızlı Arama kısayolu Ctrl+Alt içeriyor ve tuşlara AltGr ile basıldı (Türkçe Q'da AltGr, Windows'a sol Ctrl +
+        sağ Alt olarak gelir): kullanıcı kısayola değil yazmaya basmıştır. Kısayol açılmaz; tuş Boşluk ise yutulan Boşluk
+        yeniden yazılır (başka tuşun AltGr karakteri bilinmez; Ayarlar Ctrl+Alt birleşimleri için uyarır)."""
+        parsed = parse_win_hotkey(self.worker._normalize_shortcut(self._search_shortcut or ""))
+        if parsed is None or parsed[0] & (MOD_CONTROL | MOD_ALT) != (MOD_CONTROL | MOD_ALT):
+            return False
+        key_down = getattr(self.backend, 'key_down', None)
+        if not callable(key_down) or not input_backend.altgr_down(key_down):
+            return False
+        log_info("Hızlı Arama kısayolu AltGr ile basıldı; açılmadı (yazma sayıldı)")
+        if parsed[1] == VK_SPACE:
+            INPUT_INJECTOR.submit(lambda: self.backend.write(" "), on_error=self._injection_error)
+        return True
+
+    def _same_as_search(self, shortcut: str) -> bool:
+        if not self._search_shortcut:
+            return False
+        normalize = self.worker._normalize_shortcut
+        return "".join(normalize(shortcut).split()) == "".join(normalize(self._search_shortcut).split())
 
     def _on_os_hotkey(self, hotkey_id: int) -> None:
         shortcut = self._win_hotkeys.shortcut_for_id(hotkey_id)
+        if shortcut == SEARCH_HOTKEY_KEY:
+            if self._search_key_is_altgr_typing():
+                return
+            self.search_requested.emit()
+            return
         if not shortcut or shortcut not in self.worker.hotkeys:
             return
         data = self.worker.hotkeys[shortcut]
@@ -920,6 +1345,7 @@ class HotkeyManager(QObject):
                 self.remove_hotkey(shortcut)
 
             self._win_hotkeys.clear()
+            self.search_state = SEARCH_OFF
             app = QApplication.instance()
             if app is not None and self._filter_installed:
                 app.removeNativeEventFilter(self._win_filter)
@@ -936,7 +1362,17 @@ class HotkeyManager(QObject):
             self.remove_hotkey(shortcut)
         if secret and action_type == 'text' and not is_rich:
             self._secret_shortcuts.add(shortcut)
+        # Kullanıcının kendi kısayolu Hızlı Arama'yla aynı tuşlarsa kısayol kazanır (ikisi birden çalışmasın)
+        search_clash = self._same_as_search(shortcut)
+        if search_clash and self._win_hotkeys.has(SEARCH_HOTKEY_KEY):
+            self._win_hotkeys.unregister(SEARCH_HOTKEY_KEY)
+        try:
+            self._register_user_hotkey(shortcut, action_type, action_value, is_rich)
+        finally:
+            if search_clash:
+                self._sync_search_hotkey()
 
+    def _register_user_hotkey(self, shortcut: str, action_type: str, action_value: str, is_rich: bool):
         normalized = self.worker._normalize_shortcut(shortcut)
         parsed = parse_win_hotkey(normalized) if platform_utils.is_windows(self._platform) else None
         os_id = None
@@ -958,9 +1394,46 @@ class HotkeyManager(QObject):
         if self._win_hotkeys.has(shortcut):
             self._win_hotkeys.unregister(shortcut)
         self.worker.remove_hotkey(shortcut)
+        if self._same_as_search(shortcut) and self.search_state == SEARCH_OWN_CONFLICT:
+            self._sync_search_hotkey()     # çakışan kısayol gitti: Hızlı Arama tuşu yeniden alınır
 
-    def add_expansion(self, trigger: str, replacement: str, is_rich: bool = False):
-        self.worker.add_expansion(trigger, replacement, is_rich)
+    def add_expansion(self, trigger: str, replacement: str, is_rich: bool = False, options=None):
+        if options is None:
+            self.worker.add_expansion(trigger, replacement, is_rich)
+        else:
+            self.worker.add_expansion(trigger, replacement, is_rich, options=options)
+
+    # ---------------------------------------------------------------- metni bir pencereye yazma (Hızlı Arama, alanlar)
+    def insert_text(self, target: int, text: str, left: int = 0, rich: bool = False, on_done=None,
+                    paste: bool = False, quiet: bool = False) -> None:
+        """Metni `target` penceresine yazar: pencere öne getirilir (Windows), gelince yazılır (arka planda, sırayla).
+        Pencere artık yoksa ya da öne gelmezse yazılmaz (metin yanlış yere gitmesin) ve kullanıcıya söylenir (quiet:
+        söylenmez; ör. vazgeçilince tetikleyiciyi geri yazmak). on_done(başarılı) arka plan iş parçacığından çağrılır."""
+        def job():
+            ok = False
+            try:
+                if target and platform_utils.is_windows(self._platform):
+                    if not win_focus.is_window(target):
+                        log_warning("Metnin yazılacağı pencere kapanmış; yazılmadı")
+                        if not quiet:
+                            self.action_executed.emit('error', t('insert_target_closed', self.lang))
+                        return
+                    win_focus.bring_to_front(target, attach=False) or win_focus.bring_to_front(target)
+                    if not win_focus.wait_foreground(target):
+                        log_warning("Metnin yazılacağı pencere öne gelmedi; yazılmadı")
+                        if not quiet:
+                            self.action_executed.emit('error', t('insert_target_unreachable', self.lang))
+                        return
+                    time.sleep(0.05)
+                self.worker.deliver(text, left, rich, paste)
+                ok = True
+            finally:
+                if on_done is not None:
+                    try:
+                        on_done(ok)
+                    except Exception:
+                        pass
+        INPUT_INJECTOR.submit(job, on_error=self._injection_error)
 
     def remove_expansion(self, trigger: str):
         self.worker.remove_expansion(trigger)

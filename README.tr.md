@@ -29,7 +29,12 @@ uzun metne çevirir. Program sistem tepsisinde yaşar ve Windows ile birlikte ba
   metin yaz ya da başka bir tuş birleşimi gönder.
 - On grupta hazır sistem komutu (güç, ekran, uygulamalar, medya, ses, pencere ve masaüstü, tarayıcılar, tarayıcı
   gezintisi, hızlı erişim klasörleri, metin düzenleme). Geri alınamayan komutlar çalışmadan önce onay ister.
-- Düz ve zengin (HTML) metin genişletme; tetikleyiciyi yazıp **Boşluk** tuşuna basmanız yeterlidir.
+- Düz ve zengin (HTML) metin genişletme; tetikleyiciyi yazıp **Boşluk** tuşuna basmanız yeterlidir, isterseniz Boşluk
+  beklemeden de genişler. Tetikleyici yazılışınıza uyar (`imza`, `İmza`, `İMZA`); Türkçe i/İ ve ı/I doğru çevrilir.
+- Genişletmelerde değişkenler: istediğiniz biçimde ve ileri/geri kaydırılmış tarih, saat, pano içeriği, imlecin duracağı
+  yer ve genişletirken küçük bir pencerede sorulan alanlar.
+- Hızlı Arama (tepsi menüsü ya da sizin atadığınız kısayol): tetikleyiciyi hatırlamadan genişletmeyi kısaltmasına ya da metnine göre bulup yazın.
+- Genişletme yapılmayan programlar: tetikleyicilere dokunulmayacak programları (oyunlar, kod düzenleyiciler) seçin.
 - Parola gibi gizli metinler: değer listede, bildirimlerde ve günlükte görünmez, ayar dosyasında şifreli saklanır.
 - Kısayolların, genişletmelerin ve ayarların yedeklenmesi ve aktarımı; içe aktarmadan önce riskli eylemleri işaretleyen
   önizleme.
@@ -64,6 +69,38 @@ satırları işaretlenir.
 | Düz | Tetikleyiciyi yazıp **Boşluk** tuşuna basınca tetikleyici silinir ve yerine metin yazılır. |
 | Zengin (HTML) | Kalın, italik, altı çizili ve renkli gibi biçimleri korur. Biçimli metin pano üzerinden yapıştırılır; önceki pano içeriğiniz sonra geri yüklenir. Yapıştırma başarısız olursa düz metin yazılır. |
 
+**Genişletme seçenekleri.** *Yazılışa Göre Büyük Harf* (küçük harfli tetikleyicisi olan yeni düz genişletmelerde açık):
+`imza` metni olduğu gibi, `İmza` baş harfi büyük, `İMZA` tamamı büyük verir; Türkçe i/İ ve ı/I doğru çevrilir. *Boşluk
+Beklemeden Genişlet*: tetikleyici son harfi yazılır yazılmaz genişler, ama bir kelimenin ortasında genişlemez; imleci
+taşıdıktan ya da yazmaya ara verdikten sonra harfle başlayan tetikleyici önce bir boşluk ya da işaret bekler, işaretle
+başlayan (`;imza`) her yerde genişler. Önceki sürümlerde kaydedilen genişletmeler siz değiştirene dek eskisi gibi çalışır.
+
+**Değişkenler.** Genişletme penceresindeki *Değişken Ekle* ile eklenir; altta şimdiki değerlerle bir önizleme satırı
+görünür.
+
+| Değişken | Verdiği |
+|---|---|
+| `{{tarih}}`, `{{date}}` | Bugünün tarihi (`18.12.2026`, İngilizce adla: `2026-12-18`); `{{tarih:d MMMM yyyy dddd}}` gibi bir biçim Qt tarih harflerini kullanır, ay ve gün adları Türkçe ya da İngilizcedir |
+| `{{tarih+1}}`, `{{tarih-2h}}`, `{{tarih+1a}}` | Gün, hafta (`h`/`w`), ay (`a`/`m`) ya da yıl (`y`) kaydırılmış tarih |
+| `{{saat}}`, `{{time}}` | Şimdiki saat (`HH:mm` ya da `{{saat:HH:mm:ss}}` gibi bir biçim) |
+| `{{pano}}`, `{{clipboard}}` | Panodaki düz metin |
+| `{{imleç}}`, `{{cursor}}` | Metin yazıldıktan sonra imlecin duracağı yer |
+| `{{alan:Ad}}`, `{{field:Name}}` | Genişletirken küçük bir pencerede sorulan değer; `{{alan:Ünvan=Bay\|Bayan}}` seçenek sunar, `{{alan:Şehir=Ankara}}` varsayılan verir. İptal tetikleyiciyi geri yazar. |
+
+Tanınmayan `{{...}}` olduğu gibi kalır; gizli metinlerde değişken kullanılmaz. *Değişkenleri Doldur* (metinde değişken
+varken görünür) kapatılırsa süslü parantezler olduğu gibi yazılır. Pano metni en çok 10.000 karakter alınır; satır sonu
+içeren pano metni yazılmaz, yapıştırılır (sohbet programları her Enter'da iletiyi göndermesin).
+
+**Hızlı Arama.** Tepsi menüsündeki **Hızlı İşlemler → Hızlı Arama** bütün genişletmelerde arama kutusu açar; Ayarlar →
+Metin Genişletme'de bir kısayol da atayabilirsiniz (varsayılan olarak kapalı; Ctrl+Alt birleşimleri AltGr ile yazılan
+karakterlerle çakışabileceği için uyarılır). En iyi eşleşme önce gelir (tetikleyicinin başı, sonra içi, sonra metin),
+Türkçe harfler düz karşılıklarıyla eşleşir, gizli değerler ne gösterilir ne aranır. **Enter** seçileni yazdığınız
+pencereye ekler (tepsiden açıldıysa en son kullandığınız programa). Başka bir programın tuttuğu kısayol bildirilir,
+çalınmaz; aynı tuşlu kendi kısayolunuz önceliklidir.
+
+**Genişletme yapılmayan programlar.** Ayarlar → Metin Genişletme'de açık pencerelerden ya da bir `.exe` seçerek program
+ekleyin; bu programlardan biri öndeyken tetikleyiciler yazıldığı gibi kalır. Uzak masaüstü pencereleri de aynı sayfadadır.
+
 **Gizli (parola).** Parola ya da görünmemesi gereken başka bir değer için metin yazan bir kısayolda ya da düz bir genişletmede bu kutuyu işaretleyin. Değer diğer metinler gibi yazılır; ama listede noktalar görünür, bildirim yalnızca gizli bir metnin yazıldığını söyler ve günlüğe hiçbir zaman girmez. Diyalogda noktalı bir satır ve Göster düğmesi olarak durur. Windows'ta ayar dosyası değeri DPAPI ile, kullanıcı hesabınıza bağlı olarak şifreli saklar (diğer sistemlerde düz metin saklanır, yalnızca arayüzde gizlenir). Ayar dosyası başka bir hesapta açılırsa şifreli değerlere dokunulmaz ve öğeler okunamayan olarak listelenir. Dışa aktarırken gizli değerlerin dosyaya açık metin yazılıp yazılmayacağı sorulur; Hayır derseniz o öğeler dosyaya eklenmez.
 
 **Enter** tuşu hiçbir zaman tetikleyiciyi genişletmez; yalnızca kelimeyi bitirir. Zengin tetikleyiciler için FlexiKey yazılan
@@ -80,7 +117,7 @@ alanları algılanamaz; asıl güvence zaman aşımıdır.
 | Tek kopya | İkinci kopyayı başlatmak, birincinin penceresini öne getirir. |
 | Açılışta Başlat | `HKCU\...\Run` altına bir değer yazar (Simge Durumunda Başlat açıksa `--minimized` ile). Derlenmiş exe'nin ilk çalıştırmasında açıktır, Ayarlar'dan kapatılabilir. |
 | Bildirimler | Masaüstü bildirimleri isteğe bağlıdır (Ayarlar, varsayılan kapalı) ve sistemin kendi bildirim yolunu kullanır. |
-| Ayarlar | Tema, vurgu rengi, dil, Sistem Tepsisinde Simge Durumunda Başlat, Açılışta Başlat, masaüstü bildirimleri, güncelleme seçenekleri, Yedekleme ve Aktarım. |
+| Ayarlar | Tema, vurgu rengi, dil, Sistem Tepsisinde Simge Durumunda Başlat, Açılışta Başlat, masaüstü bildirimleri, Metin Genişletme (Hızlı Arama kısayolu, genişletme yapılmayan programlar, uzak masaüstü pencereleri), güncelleme seçenekleri, Yedekleme ve Aktarım. |
 
 ## Kurulum
 

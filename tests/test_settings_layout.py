@@ -73,8 +73,6 @@ class SettingsLayoutTests(unittest.TestCase):
     def test_every_setting_is_on_its_page(self):
         dialog, _ = self._dialog()
         general = [dialog.lang_combo, dialog.start_at_login_check, dialog.start_min_check, dialog.show_notif_check]
-        if sys.platform == "win32":
-            general.append(dialog.remote_expand_check)
         pages = {
             dialog.PAGE_GENERAL: general,
             dialog.PAGE_APPEARANCE: [dialog.theme_combo, dialog.accent_name_label, *dialog._accent_buttons.values()],
@@ -82,6 +80,12 @@ class SettingsLayoutTests(unittest.TestCase):
             dialog.PAGE_ABOUT: [dialog.auto_update_check, dialog.auto_update_install, dialog.check_update_btn,
                                 dialog.update_status, dialog.update_open_btn, dialog.hero, dialog.link_site],
         }
+        if sys.platform == "win32":     # uzak masaüstü kutusu Genel'den "Metin Genişletme" sayfasına taşındı
+            pages[dialog.PAGE_EXPANSION] = [dialog.search_check, dialog.search_key_edit, dialog.remote_expand_check,
+                                            dialog.excluded_list, dialog.excluded_add_btn, dialog.excluded_remove_btn]
+        else:
+            self.assertIsNone(dialog.PAGE_EXPANSION)
+            self.assertIsNone(dialog.remote_expand_check)
         for index, widgets in pages.items():
             for widget in widgets:
                 self.assertTrue(dialog.stack.widget(index).isAncestorOf(widget), (index, widget))

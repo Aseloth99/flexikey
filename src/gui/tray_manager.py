@@ -3,6 +3,7 @@ Tray Manager - Sistem tepsisi yönetimi (Türkçe)
 """
 
 import os
+import sys
 from PyQt6.QtWidgets import QSystemTrayIcon, QMenu
 from PyQt6.QtGui import QIcon, QAction, QPixmap, QCursor, QGuiApplication, QActionGroup
 from PyQt6.QtCore import QObject, Qt, QPoint, QSize, QTimer
@@ -132,6 +133,13 @@ class TrayManager(QObject):
 
         self.quick_menu = menu.addMenu(t("tray_quick_actions", lang))
         self.quick_menu.setIcon(menu_icon("bolt"))
+
+        # Hızlı Arama (yalnızca Windows; kısayolu varsayılan olarak kapalı): kısaltmayı hatırlamadan metni bulup yazar
+        self.search_action = None
+        if sys.platform == "win32":
+            self.search_action = QAction(t("search_title", lang), menu)
+            self.search_action.triggered.connect(self.open_quick_search)
+            self.quick_menu.addAction(self.search_action)
         
         self.disable_all_action = QAction(t("tray_disable_all", lang), menu)
         self.disable_all_action.triggered.connect(self.disable_all_hotkeys)
@@ -351,6 +359,8 @@ class TrayManager(QObject):
             self.lang_menu.setTitle(t("language", lang))
         if hasattr(self, "quick_menu"):
             self.quick_menu.setTitle(t("tray_quick_actions", lang))
+        if getattr(self, "search_action", None) is not None:
+            self.search_action.setText(t("search_title", lang))
         if hasattr(self, "disable_all_action"):
             self.disable_all_action.setText(t("tray_disable_all", lang))
         if hasattr(self, "reload_config_action"):
@@ -361,6 +371,11 @@ class TrayManager(QObject):
         self.update_theme_menu()
         self.update_language_menu()
     
+    def open_quick_search(self):
+        request = getattr(self.hotkey_manager, "request_tray_search", None)
+        if callable(request):
+            request()
+
     def disable_all_hotkeys(self):
         """Tüm kısayolları devre dışı bırak"""
         self.hotkey_manager.clear_all()

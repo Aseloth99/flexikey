@@ -29,7 +29,13 @@ formatted. The app lives in the system tray and can start with Windows.
   command, type a text, or send another key combination.
 - Built-in system commands in ten groups (power, screen, apps, media, volume, windows and desktops, browsers, browser
   navigation, quick-access folders, text editing). Commands that cannot be undone ask for confirmation first.
-- Text expansion for plain text and for rich (HTML) text, triggered by typing the trigger and pressing **Space**.
+- Text expansion for plain text and for rich (HTML) text, triggered by typing the trigger and pressing **Space**, or
+  right away without Space if you want. Triggers adapt to how you type them (`sig`, `Sig`, `SIG`), with correct Turkish
+  i/İ and ı/I.
+- Variables in expansions: today's date in any format and with an offset, the time, the clipboard, where the cursor
+  stops, and fill-in fields asked in a small form while expanding.
+- Quick Search (tray menu, or a shortcut you assign): find an expansion by its trigger or text and insert it, without remembering the trigger.
+- Programs without expansion: pick programs (games, code editors) where triggers are left alone.
 - Secret text for passwords: the value never shows in the lists, notifications or log, and the settings file holds it encrypted.
 - Backup and transfer of shortcuts, expansions and settings, with a preview that flags risky actions before import.
 - Light, dark or system theme, ten accent colors, Turkish and English interface.
@@ -62,6 +68,38 @@ Imported shortcuts are previewed first, and destructive commands, program launch
 | Plain | The trigger is erased and replaced by the text as soon as you type the trigger and press **Space**. |
 | Rich (HTML) | Keeps formatting such as bold, italic, underline and color. The formatted text is pasted through the clipboard; your previous clipboard contents are restored afterwards. If pasting fails, plain text is typed instead. |
 
+**Options per expansion.** *Match Typed Capitalization* (on for new plain expansions with a lowercase trigger): `sig`
+gives the text as written, `Sig` capitalizes its first letter and `SIG` gives it in capitals; Turkish i/İ and ı/I are
+converted correctly. *Expand Without Waiting for Space*: the trigger expands as soon as its last character is typed, but
+never in the middle of a word; after moving the cursor or a pause, a trigger that starts with a letter waits for a typed
+space or punctuation mark first, while one that starts with a mark (`;sig`) expands anywhere. Expansions saved by earlier
+versions keep their exact behaviour until you change them.
+
+**Variables.** *Insert Variable* in the expansion editor adds them, and a preview line shows the current values.
+
+| Variable | Gives |
+|---|---|
+| `{{date}}`, `{{tarih}}` | Today's date (`2026-12-18`, Turkish name: `18.12.2026`); a format such as `{{date:dddd, MMMM d, yyyy}}` uses Qt date letters, with English or Turkish month and day names |
+| `{{date+1}}`, `{{date-2w}}`, `{{date+1m}}` | A date shifted by days, weeks (`w`/`h`), months (`m`/`a`) or years (`y`) |
+| `{{time}}`, `{{saat}}` | The current time (`HH:mm`, or a format such as `{{time:h:mm AP}}`) |
+| `{{clipboard}}`, `{{pano}}` | The plain text on the clipboard |
+| `{{cursor}}`, `{{imleç}}` | Where the cursor stops after the text is typed |
+| `{{field:Name}}`, `{{alan:Ad}}` | A value asked in a small form while expanding; `{{field:Title=Mr\|Ms}}` offers choices, `{{field:City=Ankara}}` a default. Cancel types the trigger back. |
+
+Unknown `{{...}}` text stays as it is, and secret texts never use variables. Turning off *Fill In Variables* (shown
+when the text has variables) types the braces as they are. Clipboard text is capped at 10,000 characters, and clipboard
+text with line breaks is pasted instead of typed, so chat programs don't send on each Enter.
+
+**Quick Search.** **Quick Actions → Quick Search** in the tray menu opens a search box over all expansions; you can also
+assign a shortcut in Settings → Text Expansion (off by default; Ctrl+Alt combinations get a warning because they can
+clash with characters typed with AltGr). The best match comes first (start of a trigger, then inside a trigger, then
+the text), Turkish letters match their plain forms, secret values are neither shown nor searched. **Enter** inserts the
+choice into the window you were typing in (from the tray: the program you used last). A shortcut already taken by
+another program is reported, not stolen, and one of your own shortcuts with the same keys wins.
+
+**Programs without expansion.** In Settings → Text Expansion, pick programs from the open windows or browse for an
+`.exe`; while one of them is in front, triggers are left as typed. Remote desktop windows are handled on the same page.
+
 **Secret (password).** Tick it on a text shortcut or a plain expansion for a password or any other value that must not be seen. The value is typed like any other text, but the list shows dots, notifications say only that a secret was typed, and the log never holds it. In the dialog it is a dotted line with a Show button. On Windows the settings file stores it encrypted with DPAPI, bound to your user account (on other systems it is stored as plain text and only hidden in the interface). A settings file opened by another account keeps the encrypted values untouched and lists the items as unreadable. Exporting asks whether the secret values may be written to the file as plain text; answering No leaves those items out.
 
 Pressing **Enter** never expands a trigger; it only ends the word. For rich triggers FlexiKey keeps a short buffer of the
@@ -78,7 +116,7 @@ Electron apps cannot be detected, so the timeout is the real safeguard.
 | Single instance | Starting a second copy raises the window of the first one. |
 | Start at Login | Writes a value under `HKCU\...\Run` (with `--minimized` when Start Minimized is on). It is on by default in the first run of a built executable and can be turned off in Settings. |
 | Notifications | Desktop notifications are optional (Settings, off by default) and use the system notification path. |
-| Settings | Theme, accent color, language, Start Minimized to System Tray, Start at Login, desktop notifications, update options, Backup & Export. |
+| Settings | Theme, accent color, language, Start Minimized to System Tray, Start at Login, desktop notifications, Text Expansion (Quick Search shortcut, programs without expansion, remote desktop sessions), update options, Backup & Export. |
 
 ## Installation
 

@@ -32,11 +32,17 @@ import time
 from contextlib import contextmanager
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
+from src.core import snippets
 from src.utils import secret_store
 from src.utils.helpers import (
     log_error, log_warning, resolve_user_config, APP_ID,
     get_application_path, atomic_write_bytes,
 )
+
+# Hızlı Arama kısayolu varsayılan olarak KAPALI (tepsi menüsünden açılır). Ctrl+Alt birleşimi AltGr'li klavyelerde
+# (Türkçe Q: AltGr = sol Ctrl + sağ Alt) yazılan karakterleri yutabileceği için önerilmez.
+DEFAULT_SEARCH_HOTKEY = ''
+SUGGESTED_SEARCH_HOTKEY = 'ctrl+shift+space'
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
     'language': 'auto',
@@ -46,6 +52,10 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     'show_notifications': True,
     # Uzak masaüstü penceresi (RDP, AnyDesk...) öndeyken de genişlet. Kapalı: karşı bilgisayardaki FlexiKey genişletir
     'expand_in_remote_windows': False,
+    # Bu programlar öndeyken kısaltmalar genişletilmez (küçük harfli .exe adları)
+    'excluded_apps': [],
+    # Hızlı Arama penceresinin kısayolu ('' = kapalı)
+    'search_hotkey': DEFAULT_SEARCH_HOTKEY,
     'hotkeys': [],
     'expansions': [],
     'update_url': '',
@@ -381,9 +391,48 @@ def _unseal(settings: Dict[str, Any]) -> int:
     return locked
 
 
+# Genişletme seçenekleri (yoksa eski davranış: tetikleyici birebir, Boşlukla, metin olduğu gibi)
+CASE_KEY = 'case'               # "adapt": yazılan büyük/küçük harfe uy (yalnızca küçük harfli tetikleyici, düz metin)
+CASE_ADAPT = 'adapt'
+IMMEDIATE_KEY = 'immediate'     # true: Boşluk beklemeden genişlet
+DYNAMIC_KEY = 'dynamic'         # true: {{tarih}}, {{pano}}, {{imleç}}, {{alan:...}} değişkenleri doldurulur
+
+MAX_EXCLUDED_APPS = 200
+
+
+def expansion_options(record: Any) -> snippets.Options:
+    """Kaydın genişleme seçenekleri (geçersiz/eksik alanlar yok sayılır: eski kayıtlar eskisi gibi genişler)."""
+    if not isinstance(record, dict):
+        return snippets.Options()
+    rich = bool(record.get('is_rich'))
+    secret = is_secret_record(record)
+    trigger = record.get('trigger', '')
+    return snippets.Options(
+        dynamic=record.get(DYNAMIC_KEY) is True and not secret,
+        adapt_case=(record.get(CASE_KEY) == CASE_ADAPT and not rich and not secret
+                    and snippets.is_case_adaptable(trigger if isinstance(trigger, str) else '')),
+        immediate=record.get(IMMEDIATE_KEY) is True,
+    )
+
+
+def option_fields(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Kayda yazılacak seçenek alanları (yalnızca açık olanlar; eski sürüm bunları bilmese de kaydı yükler)."""
+    options = expansion_options(record)
+    out: Dict[str, Any] = {}
+    if options.adapt_case:
+        out[CASE_KEY] = CASE_ADAPT
+    if options.immediate:
+        out[IMMEDIATE_KEY] = True
+    if options.dynamic:
+        out[DYNAMIC_KEY] = True
+    return out
+
+
 def new_expansion_record(trigger: str, replacement: str, enabled: bool = True, is_rich: bool = False,
-                         is_secret: bool = False) -> Dict[str, Any]:
-    """Yeni genişletme kaydı: pencere ve komut satırı aynı biçimi yazar (gizlilik yalnızca düz metinde)."""
+                         is_secret: bool = False, *, adapt_case: bool = False, immediate: bool = False,
+                         dynamic: Optional[bool] = None) -> Dict[str, Any]:
+    """Yeni genişletme kaydı: pencere ve komut satırı aynı biçimi yazar (gizlilik yalnızca düz metinde).
+    dynamic=None: metinde tanınan bir değişken varsa açılır (gizli değerde hiç açılmaz)."""
     expansion = {
         'trigger': trigger,
         'replacement': replacement,
@@ -392,7 +441,50 @@ def new_expansion_record(trigger: str, replacement: str, enabled: bool = True, i
     }
     if is_secret and not is_rich:
         expansion[SECRET_FLAG] = True
+    if dynamic is None:
+        dynamic = snippets.has_placeholders(replacement)
+    requested = {CASE_KEY: CASE_ADAPT if adapt_case else None, IMMEDIATE_KEY: bool(immediate),
+                 DYNAMIC_KEY: bool(dynamic)}
+    expansion.update(option_fields({**expansion, **requested}))   # yalnızca geçerli ve açık olanlar yazılır
     return expansion
+
+
+def normalize_excluded_apps(value: Any) -> List[str]:
+    """Genişletme yapılmayan programlar: küçük harfli .exe adları, tekrar yok, en çok MAX_EXCLUDED_APPS (klasör yolu
+    verilse de yalnızca dosya adı tutulur). Geçersiz girdi boş liste."""
+    if not isinstance(value, list):
+        return []
+    out: List[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        name = item.replace('/', '\\').rsplit('\\', 1)[-1].strip().lower()
+        if not name or len(name) > 260 or any(ch in name for ch in '<>:"|?*\x00') or name in out:
+            continue
+        out.append(name)
+        if len(out) >= MAX_EXCLUDED_APPS:
+            break
+    return out
+
+
+def search_hotkey_uses_ctrl_alt(value: Any) -> bool:
+    """Kısayolda hem Ctrl hem Alt var mı? (AltGr ile yazılan karakterlerle çakışabilir.)"""
+    if not isinstance(value, str):
+        return False
+    parts = {p.strip().lower() for p in value.split('+')}
+    return bool(parts & {'ctrl', 'control'}) and 'alt' in parts
+
+
+def valid_search_hotkey(value: Any) -> bool:
+    """Hızlı Arama kısayolu ayarı: '' (kapalı) ya da en az bir değiştirici + bir tuş ("ctrl+alt+space")."""
+    if not isinstance(value, str) or len(value) > 64:
+        return False
+    if not value.strip():
+        return True
+    parts = [p.strip().lower() for p in value.split('+') if p.strip()]
+    modifiers = {'ctrl', 'control', 'alt', 'shift', 'win', 'windows', 'cmd', 'meta', 'super'}
+    keys = [p for p in parts if p not in modifiers]
+    return len(keys) == 1 and len(parts) >= 2
 
 
 def _secret_flag(record: Dict[str, Any], can_be_secret: bool) -> Dict[str, Any]:
@@ -420,6 +512,7 @@ def _clean_expansion(record: Dict[str, Any]) -> Dict[str, Any]:
         'enabled': bool(record.get('enabled', True)),
         'is_rich': bool(record.get('is_rich', False)),
         **_secret_flag(record, True),
+        **option_fields(record),
     }
 
 
@@ -494,6 +587,12 @@ def prepare_import(imported: Any, options: Dict[str, bool]) -> Dict[str, Any]:
         accept('start_minimized', is_bool)
         accept('show_notifications', is_bool)
         accept('expand_in_remote_windows', is_bool)
+        if 'excluded_apps' in imported:
+            if isinstance(imported['excluded_apps'], list):
+                updates['excluded_apps'] = normalize_excluded_apps(imported['excluded_apps'])
+            else:
+                plan['rejected'].append('excluded_apps')
+        accept('search_hotkey', valid_search_hotkey)
     if options.get('update'):
         # Güncelleme adresi yalnızca https olabilir (güncelleme akışı bu adresten indirir)
         accept('update_url', lambda v: isinstance(v, str) and (v == '' or v.lower().startswith('https://')))
@@ -553,8 +652,10 @@ def register_saved_items(settings: Dict[str, Any], hotkey_manager: Any) -> Dict[
                 raise ValueError(reason)
             if is_locked_secret(record):
                 continue
+            options = expansion_options(record)
             hotkey_manager.add_expansion(
                 record['trigger'], record['replacement'], record.get('is_rich', False),
+                **({} if options.is_default else {'options': options}),
             )
             counts['expansions'] += 1
         except Exception as exc:
@@ -816,6 +917,14 @@ class SettingsManager:
                     log_error(f"Geçersiz '{key}' kaydı atlandı (#{index}): {reason}")
             settings[key] = valid
 
+        # Elle bozulmuş yeni ayarlar varsayılana döner (eski dosyalarda hiç yoktur: varsayılan zaten gelir)
+        if not isinstance(settings.get('excluded_apps'), list):
+            settings['excluded_apps'] = []
+        else:
+            settings['excluded_apps'] = normalize_excluded_apps(settings['excluded_apps'])
+        if not valid_search_hotkey(settings.get('search_hotkey')):
+            settings['search_hotkey'] = DEFAULT_SEARCH_HOTKEY
+
         locked = _unseal(settings)
         self.last_load_info = {'invalid_records': dropped_total, 'locked_secrets': locked}
         if locked and not quiet:
@@ -969,9 +1078,11 @@ class SettingsManager:
 
     # ------------------------------------------------------------------ genişletmeler
     def add_expansion(self, trigger: str, replacement: str, enabled: bool = True, is_rich: bool = False,
-                      is_secret: bool = False):
-        """Yeni metin genişletme ekle"""
-        expansion = new_expansion_record(trigger, replacement, enabled, is_rich, is_secret)
+                      is_secret: bool = False, *, adapt_case: bool = False, immediate: bool = False,
+                      dynamic: Optional[bool] = None):
+        """Yeni metin genişletme ekle (seçenekler: bkz. new_expansion_record)"""
+        expansion = new_expansion_record(trigger, replacement, enabled, is_rich, is_secret,
+                                         adapt_case=adapt_case, immediate=immediate, dynamic=dynamic)
         with self.transaction() as settings:
             settings['expansions'].append(expansion)
 

@@ -1396,24 +1396,29 @@ class SettingsNavTests(_Base):
             pal = dialog.theme_manager.get_palette()
             active, idle = _nav_colors(pal)[1], pal["text_muted"]
             self.assertEqual(dialog.sidebar.objectName(), "sidebar")
-            self.assertEqual([b.text() for b in dialog.nav_buttons], ["Genel", "Görünüm", "Yedekleme", "Hakkında"])
-            self.assertEqual(dialog.stack.count(), 4)
-            for index, (btn, name) in enumerate(zip(dialog.nav_buttons, ("general", "appearance", "backup", "about"))):
+            # "Metin Genişletme" (Hızlı Arama, program listesi, uzak masaüstü) yalnızca Windows'ta
+            names = ["Genel", "Metin Genişletme", "Görünüm", "Yedekleme", "Hakkında"]
+            icons = ["general", "replace", "appearance", "backup", "about"]
+            if sys.platform != "win32":
+                del names[1], icons[1]
+            self.assertEqual([b.text() for b in dialog.nav_buttons], names)
+            self.assertEqual(dialog.stack.count(), len(names))
+            for index, (btn, name) in enumerate(zip(dialog.nav_buttons, icons)):
                 self.assertEqual(btn.objectName(), "nav_btn")
                 self.assertTrue(btn.isCheckable() and btn.autoExclusive())
                 btn.ensurePolished()   # stil sayfası uygulandıktan sonra da 38 px (genel düğmenin 32 px sınırı ezmesin)
                 self.assertEqual((btn.minimumHeight(), btn.maximumHeight()), (38, 38))
                 # tek renk çizgi simge: seçili sekmede vurgu tonu, diğerlerinde soluk yazı rengi (Lumina 1.3)
                 self.assertTrue(_same_icon(btn.icon(), settings_icon(name, active if index == 0 else idle)), name)
-            self.assertEqual([b.isChecked() for b in dialog.nav_buttons], [True, False, False, False])
-            dialog.nav_buttons[3].click()
-            self.assertEqual(dialog.stack.currentIndex(), 3)
-            self.assertEqual([b.isChecked() for b in dialog.nav_buttons], [False, False, False, True])
-            self.assertTrue(_same_icon(dialog.nav_buttons[3].icon(), settings_icon("about", active)))
+            self.assertEqual([b.isChecked() for b in dialog.nav_buttons], [True] + [False] * (len(names) - 1))
+            dialog.nav_buttons[-1].click()
+            self.assertEqual(dialog.stack.currentIndex(), len(names) - 1)
+            self.assertEqual([b.isChecked() for b in dialog.nav_buttons], [False] * (len(names) - 1) + [True])
+            self.assertTrue(_same_icon(dialog.nav_buttons[-1].icon(), settings_icon("about", active)))
             # güncelleme düğmesi Hakkında sayfasında, tema Görünüm'de, yedek Yedekleme'de
-            self.assertTrue(dialog.stack.widget(3).isAncestorOf(dialog.check_update_btn))
-            self.assertTrue(dialog.stack.widget(1).isAncestorOf(dialog.theme_combo))
-            self.assertTrue(dialog.stack.widget(2).isAncestorOf(dialog.export_btn))
+            self.assertTrue(dialog.stack.widget(dialog.PAGE_ABOUT).isAncestorOf(dialog.check_update_btn))
+            self.assertTrue(dialog.stack.widget(dialog.PAGE_APPEARANCE).isAncestorOf(dialog.theme_combo))
+            self.assertTrue(dialog.stack.widget(dialog.PAGE_BACKUP).isAncestorOf(dialog.export_btn))
             self.assertGreaterEqual(dialog.sidebar.width(), 150)
 
     def test_nav_rules_match_lumina(self):

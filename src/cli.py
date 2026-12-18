@@ -53,6 +53,10 @@ NOTES = [
     "or PC). 'export' never writes secret items.",
     "add-expansion --secret saves the text encrypted for this Windows account, as the window does. Prefer "
     "--text-stdin for secrets: a --text value can be seen in the process list and in the shell history.",
+    "Expansion texts can hold variables, filled in when they expand: {{date}} or {{tarih}} (optionally {{date+1}}, "
+    "{{date-1m}}, {{date:d MMMM yyyy}}), {{time}} / {{saat}}, {{clipboard}} / {{pano}} (its plain text), {{cursor}} / "
+    "{{imleç}} (where the cursor stops) and {{field:Name}} / {{alan:Ad}} (asked in a small window while expanding; "
+    "{{field:Title=Mr|Ms}} offers choices). Unknown {{...}} stays as it is. Secret texts never use variables.",
     "Changes are saved the same way as in the window (an atomic save with a .bak backup). Before the first change of "
     "each day a copy of the settings file is also kept as config.json.daily.bak. A running FlexiKey (this version or "
     "later) notices them within about a second and reloads its expansions and hotkeys; nothing is sent to it.",
@@ -261,11 +265,12 @@ def plain_text(html: str) -> str:
 
 
 def _expansion_item(record: dict, mask: str) -> dict:
-    from .utils.settings_manager import is_locked_secret, is_secret_record
+    from .utils.settings_manager import expansion_options, is_locked_secret, is_secret_record
 
     secret = is_secret_record(record)
     rich = bool(record.get("is_rich")) and not secret
     value = record.get("replacement", "")
+    options = expansion_options(record)
     item = {
         "id": item_id("expansion", record.get("trigger", "")),
         "kind": "expansion",
@@ -274,6 +279,9 @@ def _expansion_item(record: dict, mask: str) -> dict:
         "enabled": bool(record.get("enabled", True)),
         "rich": rich,
         "secret": secret,
+        "case": "adapt" if options.adapt_case else "exact",
+        "immediate": options.immediate,
+        "variables": options.dynamic,
     }
     if secret and is_locked_secret(record):
         item["locked"] = True
@@ -557,7 +565,11 @@ def _add_expansion(ctx) -> dict:
         if secret_store.protect(text) is None:
             raise CliError("encryption_failed", "Windows could not encrypt the secret for this account; nothing was "
                            "saved.")
-    record = new_expansion_record(trigger, text, is_secret=secret)
+    # pencere gibi: harf uyumu varsayılan olarak açık (yalnızca küçük harfli tetikleyicide ve düz metinde geçerli),
+    # değişkenler metinde varsa doldurulur (--no-variables: {{...}} olduğu gibi yazılır)
+    record = new_expansion_record(trigger, text, is_secret=secret, adapt_case=ctx.opts["case"] != "exact",
+                                  immediate=bool(ctx.opts["immediate"]),
+                                  dynamic=False if ctx.opts["no_variables"] else None)
     ctx.finishing()
     with _changing(sm) as settings:
         for existing in settings["expansions"]:
@@ -769,7 +781,9 @@ def build_commands() -> list[Command]:
     p = PROGRAM
     item = ("Item fields: id, kind (hotkey or expansion), trigger (expansions) or shortcut, action and value "
             "(hotkeys), text (expansions), enabled, rich, secret (true: the text or value is the window's mask, never "
-            "the secret), locked (only for secrets this account cannot decrypt).")
+            "the secret), locked (only for secrets this account cannot decrypt); expansions also have case (adapt or "
+            "exact), immediate (expands without waiting for Space) and variables (the text's {{...}} variables are "
+            "filled in).")
     return [
         Command(
             name="list", summary="List the hotkeys and expansions (secret values are masked).", handler=_list,
@@ -789,8 +803,14 @@ def build_commands() -> list[Command]:
                 Option("--text-stdin", "Read the text from stdin (UTF-8) instead; a final line break is removed."),
                 Option("--secret", "A secret item (e.g. a password): saved encrypted for this Windows account and "
                        "never shown. It must be a single line."),
+                Option("--case", "adapt (default, as in the window): typing the trigger capitalized or in capitals "
+                       "gives the text the same way; only for lowercase triggers with plain text. exact: only the "
+                       "trigger as written expands.", "MODE", choices=("adapt", "exact")),
+                Option("--immediate", "Expand as soon as the trigger is typed, without waiting for Space."),
+                Option("--no-variables", "Keep {{...}} in the text as it is instead of filling in variables."),
             ],
             examples=[f'{p} --cli add-expansion --trigger /sig --text "Best regards"',
+                      f'{p} --cli add-expansion --trigger /today --text "{{{{date:d MMMM yyyy}}}}" --immediate',
                       f"{p} --cli add-expansion --trigger /pw --secret --text-stdin < password.txt"],
             result=f"Fields: item (the new expansion), app_running. {item} A trigger that already exists is "
                    f"error.code trigger_exists (exit code 1).",

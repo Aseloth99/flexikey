@@ -205,7 +205,9 @@ class SettingsWindowTests(unittest.TestCase):
 
         dialog = self._dialog()
         headers = [dialog.general_header, dialog.appearance_header, dialog.backup_header]
-        self.assertEqual([h.text() for h in headers], [b.text() for b in dialog.nav_buttons[:3]])
+        if dialog.PAGE_EXPANSION is not None:
+            headers.insert(1, dialog.expansion_header)
+        self.assertEqual([h.text() for h in headers], [b.text() for b in dialog.nav_buttons[:len(headers)]])
         for index, header in enumerate(headers):
             self.assertEqual(header.objectName(), "section_header")
             self.assertIs(dialog.stack.widget(index).layout().itemAt(0).widget(), header)

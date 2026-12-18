@@ -9,10 +9,11 @@ from PyQt6.QtWidgets import (
     QLineEdit, QComboBox, QLabel, QDialog,
     QFormLayout, QCheckBox, QTextEdit,
     QFrame, QFileDialog,
-    QMenu, QSizePolicy, QApplication, QScrollArea, QGridLayout, QButtonGroup, QStackedWidget
+    QMenu, QSizePolicy, QApplication, QScrollArea, QGridLayout, QButtonGroup, QStackedWidget, QListWidget
 )
 from PyQt6.QtCore import Qt, QTimer, QSize, pyqtSignal, QEvent, QMimeData
-from PyQt6.QtGui import QIcon, QKeySequence, QAction, QKeyEvent, QActionGroup, QCursor, QShortcut
+from PyQt6.QtGui import QIcon, QKeySequence, QAction, QKeyEvent, QActionGroup, QCursor, QShortcut, QTextCursor
+import datetime
 import sys
 import time
 import uuid
@@ -45,9 +46,12 @@ from src.gui.command_icons import ACTION_GLYPHS, GROUP_GLYPHS, GlyphLabel, comma
 from src.gui.window_glyphs import CLOSE, MAXIMIZE, MINIMIZE, RESTORE, UPDATE, TitleGlyphButton, readable_accent
 from src.utils.helpers import format_shortcut_for_display
 from src.utils.settings_manager import (
-    DEFAULT_SETTINGS, SECRET_FROM_OTHER_ACCOUNT, exportable_records, is_locked_secret, is_secret_record, item_key,
-    register_saved_items, secret_count,
+    CASE_ADAPT, CASE_KEY, DEFAULT_SEARCH_HOTKEY, DEFAULT_SETTINGS, SECRET_FROM_OTHER_ACCOUNT, SUGGESTED_SEARCH_HOTKEY,
+    exportable_records, expansion_options, is_locked_secret, is_secret_record, item_key, normalize_excluded_apps,
+    option_fields, register_saved_items, search_hotkey_uses_ctrl_alt, secret_count, valid_search_hotkey,
 )
+from src.core import win_focus
+from src.core import snippets
 
 
 class _ItemGone(Exception):
@@ -576,10 +580,11 @@ class SettingsDialog(ChromeDialog):
     önizlenir; Kaydet kalıcı yapar, İptal/Esc/✕ eski görünüme döndürür."""
 
     ACCENT_DOT = 28   # vurgu rengi noktası (dört uygulamada 28 px)
-    PAGE_GENERAL, PAGE_APPEARANCE, PAGE_BACKUP, PAGE_ABOUT = range(4)
-    # (sekme adı anahtarı, simge)
-    NAV = (("settings_general", "general"), ("appearance", "appearance"), ("settings_backup", "backup"),
-           ("about", "about"))
+    PAGE_GENERAL, PAGE_EXPANSION, PAGE_APPEARANCE, PAGE_BACKUP, PAGE_ABOUT = range(5)
+    # (sekme adı anahtarı, simge). "Metin Genişletme" sayfası yalnızca Windows'ta (Hızlı Arama, program listesi ve
+    # uzak masaüstü tespiti yalnızca orada var); diğer platformlarda sayfa yok, sonraki sayfalar bir öne kayar.
+    NAV = (("settings_general", "general"), ("settings_expansion", "replace"), ("appearance", "appearance"),
+           ("settings_backup", "backup"), ("about", "about"))
 
     def __init__(self, parent, settings_manager, theme_manager, notification_manager, update_checker=None):
         super().__init__(parent)
@@ -601,6 +606,10 @@ class SettingsDialog(ChromeDialog):
 
         self._accent_buttons = {}
         self._rows = []            # simgeli satırlar: tema değişince simgeler yeniden boyanır
+        if sys.platform != 'win32':
+            self.NAV = tuple(item for item in type(self).NAV if item[0] != "settings_expansion")
+            self.PAGE_EXPANSION = None
+            self.PAGE_APPEARANCE, self.PAGE_BACKUP, self.PAGE_ABOUT = 1, 2, 3
 
         self.setup_ui()
         self.load_settings()
@@ -672,6 +681,10 @@ class SettingsDialog(ChromeDialog):
         self.stack = QStackedWidget()
         self.stack.setObjectName("settingsStack")
         self.stack.addWidget(self._build_general_page())
+        self.remote_expand_check = None
+        self.search_check = self.search_key_edit = self.excluded_list = None
+        if self.PAGE_EXPANSION is not None:
+            self.stack.addWidget(self._build_expansion_page())
         self.stack.addWidget(self._build_appearance_page())
         self.stack.addWidget(self._build_backup_page())
         self.stack.addWidget(self._build_about_page())
@@ -738,14 +751,154 @@ class SettingsDialog(ChromeDialog):
         behavior.add(CheckRow(self.start_min_check, t("start_minimized_desc", self.lang)))
         self.show_notif_check = self._check("show_notifications", self.lang, "show_notifications_tip")
         behavior.add(CheckRow(self.show_notif_check, t("show_notifications_tip", self.lang)))
-        # Uzak masaüstü penceresi tespiti yalnızca Windows'ta var: başka platformda kutu gösterilmez
-        self.remote_expand_check = None
-        if sys.platform == 'win32':
-            self.remote_expand_check = self._check("expand_in_remote_windows", self.lang, "expand_in_remote_windows_tip")
-            behavior.add(CheckRow(self.remote_expand_check, t("expand_in_remote_windows_desc", self.lang)))
         layout.addWidget(behavior)
         layout.addStretch(1)
         return page
+
+    # ------------------------------------------------------------------ 2. Metin Genişletme (yalnızca Windows)
+    def _build_expansion_page(self):
+        page, layout, self.expansion_header = make_page(t("settings_expansion", self.lang))
+
+        search = SettingGroup(t("quick_search", self.lang))
+        self.search_check = self._check("quick_search_enable", self.lang)
+        search.add(CheckRow(self.search_check, t("quick_search_desc", self.lang)))
+        self.search_key_edit = EnhancedKeySequenceEdit(lang=self.lang)
+        self.search_key_edit.setMinimumWidth(CONTROL_WIDTH)
+        self.search_key_edit.setMinimumHeight(34)
+        self.search_key_row = search.add(self._row("layers", t("quick_search_key", self.lang),
+                                                   t("quick_search_key_desc", self.lang), self.search_key_edit))
+        self.search_check.toggled.connect(self._sync_search_row)
+        self.search_check.clicked.connect(self._on_search_check_clicked)
+        self.search_key_edit.keySequenceChanged.connect(self._sync_search_row)
+        layout.addWidget(search)
+
+        programs = SettingGroup(t("programs_group", self.lang))
+        # Uzak masaüstü penceresi tespiti (eskiden Genel sayfasındaydı; ayar anahtarı aynı)
+        self.remote_expand_check = self._check("expand_in_remote_windows", self.lang, "expand_in_remote_windows_tip")
+        programs.add(CheckRow(self.remote_expand_check, t("expand_in_remote_windows_desc", self.lang)))
+        self.excluded_add_btn = QPushButton(t("excluded_add", self.lang))
+        self.excluded_add_btn.setProperty("class", "secondary")
+        self.excluded_add_btn.setMinimumHeight(32)
+        self.excluded_add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.excluded_menu = QMenu(self.excluded_add_btn)
+        self.excluded_menu.aboutToShow.connect(self._fill_excluded_menu)
+        self.excluded_add_btn.setMenu(self.excluded_menu)
+        self.excluded_remove_btn = QPushButton(t("excluded_remove", self.lang))
+        self.excluded_remove_btn.setProperty("class", "secondary")
+        self.excluded_remove_btn.setMinimumHeight(32)
+        self.excluded_remove_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.excluded_remove_btn.clicked.connect(self._remove_excluded)
+        excluded_row = programs.add(self._row("apps", t("excluded_apps", self.lang), t("excluded_apps_desc", self.lang),
+                                              self.excluded_add_btn, control_top=True))
+        excluded_row.add_control(self.excluded_remove_btn)
+        self.excluded_list = QListWidget()
+        self.excluded_list.setObjectName("excluded_list")
+        self.excluded_list.setFixedHeight(96)
+        self.excluded_list.itemSelectionChanged.connect(self._sync_excluded_buttons)
+        excluded_row.body.addWidget(self.excluded_list)
+        self.excluded_empty = QLabel(t("excluded_apps_empty", self.lang))
+        self.excluded_empty.setObjectName("row_desc")
+        self.excluded_empty.setWordWrap(True)
+        excluded_row.body.addWidget(self.excluded_empty)
+        layout.addWidget(programs)
+        layout.addStretch(1)
+        return page
+
+    def _on_search_check_clicked(self, checked: bool):
+        """Kullanıcı kısayolu açtı: kutu boşsa önerilen kısayol yazılır ve kutuya odaklanılır (başka tuşlara basmak
+        yeter)."""
+        if not checked:
+            return
+        if not self.search_key_edit.get_shortcut().strip():
+            self.search_key_edit.set_shortcut(SUGGESTED_SEARCH_HOTKEY)
+        self.search_key_edit.setFocus()
+
+    def _sync_search_row(self, *_):
+        """Kısayol satırı: kısayol kapalıyken pasif; kayıtlı kısayol alınamadıysa açıklamada neden yazar; Ctrl+Alt
+        birleşimi AltGr ile yazılan karakterlere karşı uyarılır."""
+        if self.search_check is None:
+            return
+        on = self.search_check.isChecked()
+        self.search_key_edit.setEnabled(on)
+        desc = t("quick_search_key_desc", self.lang)
+        manager = getattr(self.parent_window, "hotkey_manager", None)
+        state = getattr(manager, "search_state", "")
+        saved = getattr(manager, "search_shortcut", "")
+        chosen = self.search_key_edit.get_shortcut()
+        problem = None
+        if on and saved and chosen == saved:
+            problem = {"taken": t("quick_search_taken", self.lang),
+                       "conflict": t("quick_search_conflict", self.lang),
+                       "invalid": t("quick_search_invalid", self.lang)}.get(state)
+        if problem is None and on and search_hotkey_uses_ctrl_alt(chosen):
+            problem = t("quick_search_altgr", self.lang)
+        if self.search_key_row.lbl_desc is not None:
+            self.search_key_row.lbl_desc.setText(problem or desc)
+
+    def excluded_apps(self) -> list:
+        if self.excluded_list is None:
+            return []
+        return normalize_excluded_apps([self.excluded_list.item(i).text() for i in range(self.excluded_list.count())])
+
+    def _set_excluded(self, names) -> None:
+        self.excluded_list.clear()
+        for name in normalize_excluded_apps(list(names or [])):
+            self.excluded_list.addItem(name)
+        self._sync_excluded_buttons()
+
+    def add_excluded(self, name: str) -> None:
+        names = self.excluded_apps()
+        clean = normalize_excluded_apps([name])
+        if clean and clean[0] not in names:
+            self._set_excluded(names + clean)
+        matches = self.excluded_list.findItems(clean[0], Qt.MatchFlag.MatchExactly) if clean else []
+        if matches:
+            self.excluded_list.setCurrentItem(matches[0])
+
+    def _remove_excluded(self):
+        for item in self.excluded_list.selectedItems():
+            self.excluded_list.takeItem(self.excluded_list.row(item))
+        self._sync_excluded_buttons()
+
+    def _sync_excluded_buttons(self):
+        has_items = self.excluded_list.count() > 0
+        self.excluded_list.setVisible(has_items)
+        self.excluded_empty.setVisible(not has_items)
+        self.excluded_remove_btn.setEnabled(bool(self.excluded_list.selectedItems()))
+
+    def _fill_excluded_menu(self):
+        """Ekle menüsü: şu an açık pencereli programlar (listede olmayanlar) + Gözat…."""
+        self.excluded_menu.clear()
+        present = set(self.excluded_apps())
+        programs = [(exe, title) for exe, title in win_focus.open_programs() if exe not in present]
+        for exe, title in programs:
+            label = f"{exe}  ·  {title}" if title else exe
+            if len(label) > 70:
+                label = label[:69] + "…"
+            action = self.excluded_menu.addAction(label)
+            action.triggered.connect(lambda _=False, name=exe: self.add_excluded(name))
+        if not programs:
+            empty = self.excluded_menu.addAction(t("excluded_none_open", self.lang))
+            empty.setEnabled(False)
+        self.excluded_menu.addSeparator()
+        browse = self.excluded_menu.addAction(t("excluded_browse", self.lang))
+        browse.triggered.connect(self._browse_excluded)
+
+    def _browse_excluded(self):
+        path, _ = QFileDialog.getOpenFileName(self, t("excluded_apps", self.lang), "", t("exe_files", self.lang))
+        if path:
+            self.add_excluded(path)
+
+    def _style_excluded_list(self, pal: dict) -> None:
+        if self.excluded_list is None:
+            return
+        self.excluded_list.setStyleSheet(
+            f"QListWidget#excluded_list {{ background: {pal.get('surface2', '#262626')};"
+            f" border: 1px solid {pal.get('border', '#2e2e2e')}; border-radius: 6px; padding: 4px;"
+            f" color: {pal.get('text', '#e8e8e8')}; outline: none; }}"
+            f" QListWidget#excluded_list::item {{ padding: 3px 6px; border-radius: 4px; }}"
+            f" QListWidget#excluded_list::item:selected {{ background: {pal.get('accent_soft', '#244')};"
+            f" color: {pal.get('text', '#e8e8e8')}; }}")
 
     # ------------------------------------------------------------------ 2. Görünüm
     def _build_appearance_page(self):
@@ -966,6 +1119,7 @@ class SettingsDialog(ChromeDialog):
         self._refresh_nav_icons()
         for row in self._rows:
             row.set_icon_color(pal.get("text", "#e8e8e8"))
+        self._style_excluded_list(pal)
         if hasattr(self, "hero"):
             icon = None
             getter = getattr(self.parent_window, "get_app_icon", None)
@@ -1010,6 +1164,14 @@ class SettingsDialog(ChromeDialog):
         if self.remote_expand_check is not None:
             self.remote_expand_check.setChecked(
                 settings.get('expand_in_remote_windows', DEFAULT_SETTINGS['expand_in_remote_windows']) is True)
+        if self.search_check is not None:
+            search_key = settings.get('search_hotkey', DEFAULT_SEARCH_HOTKEY)
+            search_key = search_key.strip() if isinstance(search_key, str) else DEFAULT_SEARCH_HOTKEY
+            self.search_check.setChecked(bool(search_key))
+            self.search_key_edit.set_shortcut(search_key)
+            self._sync_search_row()
+        if self.excluded_list is not None:
+            self._set_excluded(settings.get('excluded_apps') or [])
         self.auto_update_check.setChecked(settings.get('auto_update_check', DEFAULT_SETTINGS['auto_update_check']))
         self.auto_update_install.setChecked(settings.get('auto_update_install', DEFAULT_SETTINGS['auto_update_install']))
         self.auto_update_install.setEnabled(self.auto_update_check.isChecked())
@@ -1104,6 +1266,17 @@ class SettingsDialog(ChromeDialog):
         )
         if self.remote_expand_check is not None:
             values['expand_in_remote_windows'] = self.remote_expand_check.isChecked()
+        if self.search_check is not None:
+            search_key = self.search_key_edit.get_shortcut().strip()
+            if self.search_check.isChecked() and (not search_key or not valid_search_hotkey(search_key)):
+                self._switch_tab(self.PAGE_EXPANSION)
+                problem = "quick_search_invalid" if search_key else "quick_search_need_key"
+                MessageBox.warning(self, t("quick_search", self.lang), t(problem, self.lang))
+                self.search_key_edit.setFocus()
+                return
+            values['search_hotkey'] = search_key if self.search_check.isChecked() else ''
+        if self.excluded_list is not None:
+            values['excluded_apps'] = self.excluded_apps()
         self.settings_manager.update(**values)
 
         # Temayı kalıcı olarak uygula
@@ -1876,19 +2049,32 @@ class ExpansionDialog(FramelessResizableDialog):
         self.trigger_input = QLineEdit()
         self.trigger_input.setPlaceholderText(t("trigger_example", self.lang))
         self.trigger_input.setMinimumHeight(38)
-        form.addRow(
-            t("trigger_label", self.lang),
-            wrap_field_with_hint(
-                self.trigger_input,
-                t("hint_trigger", self.lang),
-            ),
+        trigger_wrap = wrap_field_with_hint(
+            self.trigger_input,
+            t("hint_trigger", self.lang),
         )
+        self.trigger_hint = trigger_wrap.findChildren(QLabel)[-1]
+        form.addRow(t("trigger_label", self.lang), trigger_wrap)
         
         layout.addLayout(form)
 
         self.enabled_check = QCheckBox(t("enable_expansion", self.lang))
         self.enabled_check.setChecked(True)
         layout.addWidget(self.enabled_check)
+
+        # Seçenekler: yazılışa göre büyük harf (yeni genişletmelerde açık) ve Boşluk beklemeden genişleme
+        options_row = QHBoxLayout()
+        options_row.setSpacing(18)
+        self.case_check = QCheckBox(t("exp_case_adapt", self.lang))
+        self.case_check.setChecked(True)
+        options_row.addWidget(self.case_check)
+        self.immediate_check = QCheckBox(t("exp_immediate", self.lang))
+        self.immediate_check.setToolTip(t("exp_immediate_tip", self.lang))
+        self.immediate_check.toggled.connect(self._sync_trigger_hint)
+        options_row.addWidget(self.immediate_check)
+        options_row.addStretch()
+        layout.addLayout(options_row)
+        self.trigger_input.textChanged.connect(self._sync_options)
         
         rep_header_layout = QHBoxLayout()
         rep_header_layout.setSpacing(12)
@@ -1933,6 +2119,34 @@ class ExpansionDialog(FramelessResizableDialog):
         self.secret_row = SecretRow(self.lang)
         self.secret_row.setVisible(False)
         layout.addWidget(self.secret_row)
+
+        # Değişkenler: menüden eklenir; metinde varsa altta şimdiki değerleriyle önizlenir
+        vars_row = QHBoxLayout()
+        vars_row.setSpacing(12)
+        self.vars_btn = QPushButton(t("var_insert", self.lang))
+        self.vars_btn.setProperty('class', 'secondary')
+        self.vars_btn.setToolTip(t("var_insert_tip", self.lang))
+        self.vars_btn.setMaximumHeight(30)
+        self.vars_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.vars_menu = QMenu(self.vars_btn)
+        self.vars_menu.aboutToShow.connect(self._fill_vars_menu)
+        self.vars_btn.setMenu(self.vars_menu)
+        vars_row.addWidget(self.vars_btn)
+        # Metinde değişken varsa: doldurulsun mu? (eski kayıtlardaki süslü parantezli metin olduğu gibi kalabilsin)
+        self.vars_check = QCheckBox(t("exp_fill_vars", self.lang))
+        self.vars_check.setToolTip(t("exp_fill_vars_tip", self.lang))
+        self.vars_check.setChecked(True)
+        self.vars_check.toggled.connect(self._update_preview)
+        vars_row.addWidget(self.vars_check)
+        self.preview_label = QLabel()
+        self.preview_label.setObjectName("row_desc")
+        self.preview_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.preview_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        vars_row.addWidget(self.preview_label, 1)
+        layout.addLayout(vars_row)
+        self.replacement_text.textChanged.connect(self._update_preview)
+        self._update_preview()
+        self._sync_options()
 
         body_layout.addWidget(content, 1)
 
@@ -2005,9 +2219,92 @@ class ExpansionDialog(FramelessResizableDialog):
         self.secret_row.setVisible(checked)
         self.rich_text_exp_check.setEnabled(not checked)
         self.paste_plain_btn.setEnabled(not checked)
+        self._sync_options()
+        self._update_preview()
+
+    # ---------------------------------------------------------------- seçenekler ve değişkenler
+    def _case_available(self) -> bool:
+        """Harf uyumu yalnızca düz metinde (gizli değil) ve küçük harfli kısaltmada çalışır (boşken izin verilir)."""
+        if self.secret_check.isChecked() or self.rich_text_exp_check.isChecked():
+            return False
+        trigger = self.trigger_input.text().strip()
+        return not trigger or snippets.is_case_adaptable(trigger)
+
+    def _sync_trigger_hint(self, *_):
+        self.trigger_hint.setText(t("hint_trigger_immediate" if self.immediate_check.isChecked() else "hint_trigger",
+                                    self.lang))
+
+    def _sync_options(self, *_):
+        available = self._case_available()
+        self.case_check.setEnabled(available)
+        self.case_check.setToolTip(t("exp_case_adapt_tip" if available else "exp_case_adapt_off_tip", self.lang))
+        self.vars_btn.setEnabled(not self.secret_check.isChecked())
+
+    def _variable_choices(self):
+        """Menüdeki değişkenler: (ad, eklenecek metin, seçilecek kısım). Türkçe arayüzde Türkçe adlar."""
+        tr = self.lang == "tr"
+        now = datetime.datetime.now()
+        lang = "tr" if tr else "en"
+
+        def sample(token):
+            return snippets.render(token, now=now)
+        date, long_date = ("{{tarih}}", "{{tarih:d MMMM yyyy dddd}}") if tr else ("{{date}}", "{{date:MMMM d, yyyy}}")
+        tomorrow, clock = ("{{tarih+1}}", "{{saat}}") if tr else ("{{date+1}}", "{{time}}")
+        clip, cursor = ("{{pano}}", "{{imleç}}") if tr else ("{{clipboard}}", "{{cursor}}")
+        field_label = t("var_field_default_label", self.lang)
+        field = ("{{alan:%s}}" if tr else "{{field:%s}}") % field_label
+        choice_label, _sep, choice_values = t("var_choice_default", self.lang).partition("=")
+        choice = ("{{alan:%s=%s}}" if tr else "{{field:%s=%s}}") % (choice_label, choice_values)
+        return [
+            (f"{t('var_date', lang)}  ·  {sample(date)}", date, ""),
+            (f"{t('var_date_long', lang)}  ·  {sample(long_date)}", long_date, ""),
+            (f"{t('var_tomorrow', lang)}  ·  {sample(tomorrow)}", tomorrow, ""),
+            (f"{t('var_time', lang)}  ·  {sample(clock)}", clock, ""),
+            None,
+            (t("var_clipboard", lang), clip, ""),
+            (t("var_cursor", lang), cursor, ""),
+            None,
+            (t("var_field", lang), field, field_label),
+            (t("var_choice", lang), choice, choice_label),
+        ]
+
+    def _fill_vars_menu(self):
+        self.vars_menu.clear()
+        for choice in self._variable_choices():
+            if choice is None:
+                self.vars_menu.addSeparator()
+                continue
+            label, token, select = choice
+            action = self.vars_menu.addAction(label)
+            action.triggered.connect(lambda _=False, tok=token, sel=select: self.insert_variable(tok, sel))
+
+    def insert_variable(self, token: str, select: str = ""):
+        """Değişkeni imlecin yerine ekler; alan adı gibi değiştirilmesi beklenen kısım seçili kalır."""
+        editor = self.replacement_text
+        cursor = editor.textCursor()
+        cursor.insertText(token)
+        self.vars_check.setChecked(True)      # menüden eklenen değişken doldurulmak içindir
+        if select:
+            start = cursor.position() - len(token) + token.index(select)
+            cursor.setPosition(start)
+            cursor.setPosition(start + len(select), QTextCursor.MoveMode.KeepAnchor)
+        editor.setTextCursor(cursor)
+        editor.setFocus()
+
+    def _update_preview(self, *_):
+        text = "" if self.secret_check.isChecked() else self.replacement_text.toPlainText()
+        has_tokens = snippets.has_placeholders(text)
+        self.vars_check.setVisible(has_tokens)
+        dynamic = has_tokens and self.vars_check.isChecked()
+        self.preview_label.setVisible(dynamic)
+        if dynamic:
+            shown = " ".join(snippets.preview(text, self.lang).split())   # tek satır
+            self.preview_label.setText(t("var_preview", self.lang).format(shown))
+            self.preview_label.setToolTip(snippets.preview(text, self.lang))
 
     def on_rich_exp_toggle(self, checked):
         """Rich text toggle"""
+        self._sync_options()
         apply_html_editor_style(self.replacement_text, checked)
         if checked:
             self.replacement_text.setPlaceholderText(t("placeholder_rich_text", self.lang))
@@ -2028,6 +2325,15 @@ class ExpansionDialog(FramelessResizableDialog):
             self.replacement_text.setPlainText(self.expansion_data['replacement'])
         
         self.enabled_check.setChecked(self.expansion_data.get('enabled', True))
+        # eski kayıtlarda seçenek yok: düzenlerken de kapalı gelir (davranış değişmez)
+        self.case_check.setChecked(self.expansion_data.get(CASE_KEY) == CASE_ADAPT)
+        self.immediate_check.setChecked(self.expansion_data.get('immediate') is True)
+        # Değişken bayrağı yalnızca metinde değişken varken anlamlıdır: o zaman kayıttaki değer (eski kayıtta yok =
+        # süslü parantezler olduğu gibi yazılır); yoksa yeni kayıttaki gibi açık (sonradan eklenen değişken dolsun)
+        if snippets.has_placeholders(str(self.expansion_data.get('replacement') or '')):
+            self.vars_check.setChecked(self.expansion_data.get('dynamic') is True)
+        self._sync_options()
+        self._update_preview()
     
     def get_data(self):
         is_secret = self.secret_check.isChecked()
@@ -2047,6 +2353,13 @@ class ExpansionDialog(FramelessResizableDialog):
         }
         if is_secret:
             data['is_secret'] = True
+        # seçenekler yalnızca geçerli ve açıksa yazılır (eski sürümler bu alanları yok sayar)
+        data.update(option_fields({
+            **data,
+            CASE_KEY: CASE_ADAPT if self.case_check.isChecked() and self._case_available() else None,
+            'immediate': self.immediate_check.isChecked(),
+            'dynamic': self.vars_check.isChecked() and snippets.has_placeholders(replacement),
+        }))
         return data
 
 
@@ -3135,7 +3448,13 @@ class MainWindow(QMainWindow):
             if new_lang != self.lang:
                 self.lang = new_lang
                 self._retranslate_ui()
-            _feedback(self, t("settings_saved", self.lang))
+            # Hızlı Arama kısayolu alınamadıysa hemen söylenir (Ayarlar'da da açıklamasında yazar)
+            problem = {"taken": "quick_search_taken", "conflict": "quick_search_conflict"}.get(
+                getattr(self.hotkey_manager, "search_state", ""))
+            if problem:
+                _feedback(self, t(problem, self.lang), "error")
+            else:
+                _feedback(self, t("settings_saved", self.lang))
     
     def _retranslate_ui(self):
         """Arayüz metinlerini seçili dile göre güncelle"""
@@ -3233,13 +3552,22 @@ class MainWindow(QMainWindow):
         self.load_expansions()
     
     def _apply_remote_expand_setting(self, settings=None):
-        """Uzak masaüstü pencerelerinde genişletme ayarını kısayol yöneticisine iletir."""
+        """Genişletmenin nerede yapılacağı ayarlarını kısayol yöneticisine iletir: uzak masaüstü pencereleri,
+        genişletme yapılmayan programlar ve Hızlı Arama kısayolu."""
         if settings is None:
             settings = self.settings_manager.load_settings()
         enabled = settings.get('expand_in_remote_windows', DEFAULT_SETTINGS['expand_in_remote_windows'])
         setter = getattr(self.hotkey_manager, 'set_expand_in_remote_windows', None)
         if callable(setter):
             setter(enabled is True)
+        excluded = settings.get('excluded_apps', DEFAULT_SETTINGS['excluded_apps'])
+        setter = getattr(self.hotkey_manager, 'set_excluded_apps', None)
+        if callable(setter):
+            setter(normalize_excluded_apps(excluded if isinstance(excluded, list) else []))
+        search_key = settings.get('search_hotkey', DEFAULT_SETTINGS['search_hotkey'])
+        setter = getattr(self.hotkey_manager, 'set_search_hotkey', None)
+        if callable(setter):
+            setter(search_key if valid_search_hotkey(search_key) else DEFAULT_SEARCH_HOTKEY)
 
     def get_action_type_turkish(self, action_type: str) -> str:
         """Action type'ı dile göre çevir"""
@@ -3739,14 +4067,13 @@ class MainWindow(QMainWindow):
             
             self.settings_manager.add_expansion(
                 data['trigger'], data['replacement'], data['enabled'],
-                data.get('is_rich', False), is_secret=data.get('is_secret', False)
+                data.get('is_rich', False), is_secret=data.get('is_secret', False),
+                adapt_case=data.get('case') == 'adapt', immediate=data.get('immediate') is True,
+                dynamic=data.get('dynamic') is True,
             )
             
             if data['enabled']:
-                self.hotkey_manager.add_expansion(
-                    data['trigger'], data['replacement'],
-                    data.get('is_rich', False)
-                )
+                self._register_expansion(data)
             
             key = item_key('expansions', data)
             self.load_expansions(keep_key=key)
@@ -3774,14 +4101,21 @@ class MainWindow(QMainWindow):
             self.hotkey_manager.remove_expansion(exp['trigger'])
             
             if new_data['enabled']:
-                self.hotkey_manager.add_expansion(
-                    new_data['trigger'], new_data['replacement'],
-                    new_data.get('is_rich', False)
-                )
+                self._register_expansion(new_data)
             
             self.load_expansions(keep_row=row, keep_key=item_key('expansions', new_data))
             _feedback(self, t("expansion_updated", self.lang).format(new_data['trigger']))
     
+    def _register_expansion(self, record: dict) -> None:
+        """Kaydı kısayol yöneticisine ekler; seçenekleri (harf uyumu, boşluk beklemeden, değişkenler) yalnızca açıksa
+        iletilir (seçeneksiz kayıt eskisi gibi kurulur)."""
+        options = expansion_options(record)
+        args = (record['trigger'], record['replacement'], record.get('is_rich', False))
+        if options.is_default:
+            self.hotkey_manager.add_expansion(*args)
+        else:
+            self.hotkey_manager.add_expansion(*args, options=options)
+
     def delete_expansion(self, row=None, key=None):
         found = self._fresh_item("exp", row, key)
         if found is None:
@@ -3807,7 +4141,7 @@ class MainWindow(QMainWindow):
             row = max(0, min(row, len(items)))
             items.insert(row, exp)
         if exp.get('enabled', True) and not is_locked_secret(exp):
-            self.hotkey_manager.add_expansion(exp['trigger'], exp['replacement'], exp.get('is_rich', False))
+            self._register_expansion(exp)
         key = item_key('expansions', exp)
         self.load_expansions(keep_row=row, keep_key=key)
         self._reveal_row("exp", row if self._shown_key("exp", row) == key else self._row_of("exp", key))
@@ -3832,10 +4166,7 @@ class MainWindow(QMainWindow):
 
         if exp['enabled']:
             if not is_locked_secret(exp):
-                self.hotkey_manager.add_expansion(
-                    exp['trigger'], exp['replacement'],
-                    exp.get('is_rich', False)
-                )
+                self._register_expansion(exp)
             _feedback(self, t("expansion_enabled", self.lang).format(exp['trigger']))
         else:
             self.hotkey_manager.remove_expansion(exp['trigger'])
@@ -4231,7 +4562,9 @@ class MainWindow(QMainWindow):
             f"{t('help_expansion_step2', self.lang)}<br>"
             f"{t('help_expansion_step3', self.lang)}<br>"
             f"{t('help_expansion_step4', self.lang)}<br>"
-            f"{t('help_expansion_step5', self.lang)}</p>"
+            f"{t('help_expansion_step5', self.lang)}<br>"
+            f"{t('help_expansion_step6', self.lang)}<br>"
+            f"{t('help_expansion_step7', self.lang)}</p>"
             f"<p><b>{t('help_section_shortcuts_title', self.lang)}</b><br>"
             f"{t('help_sc_add_hotkey', self.lang)}<br>"
             f"{t('help_sc_add_expansion', self.lang)}<br>"
@@ -4311,6 +4644,8 @@ class MainWindow(QMainWindow):
                 filtered_settings['show_notifications'] = settings.get('show_notifications', DEFAULT_SETTINGS['show_notifications'])
                 filtered_settings['expand_in_remote_windows'] = settings.get(
                     'expand_in_remote_windows', DEFAULT_SETTINGS['expand_in_remote_windows'])
+                filtered_settings['excluded_apps'] = list(settings.get('excluded_apps') or [])
+                filtered_settings['search_hotkey'] = settings.get('search_hotkey', DEFAULT_SETTINGS['search_hotkey'])
             if options['update']:
                 filtered_settings['update_url'] = settings.get('update_url', '')
                 filtered_settings['auto_update_check'] = settings.get('auto_update_check', True)

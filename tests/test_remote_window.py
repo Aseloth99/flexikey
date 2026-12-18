@@ -134,12 +134,12 @@ class WindowsBackendTests(unittest.TestCase):
     def test_allowed_expansion_deletes_trigger_and_space_then_writes(self):
         kb, callback = self.callback(allow=lambda: True)
         callback()
-        kb.write.assert_called_once_with('\b\b\bmetin')
+        kb.write.assert_called_once_with('\b\b\bmetin', restore_state_after=False)
 
     def test_failing_check_still_expands(self):
         kb, callback = self.callback(allow=mock.Mock(side_effect=RuntimeError('denetim')))
         callback()
-        kb.write.assert_called_once_with('\b\b\bmetin')
+        kb.write.assert_called_once_with('\b\b\bmetin', restore_state_after=False)
 
 
 class TypedExpansionTests(unittest.TestCase):

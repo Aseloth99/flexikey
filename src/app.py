@@ -161,6 +161,11 @@ class FlexiKeyApp:
         )
         self.main_window.update_requested.connect(self.show_pending_update)
         QTimer.singleShot(0, lambda: self.hotkey_manager.attach_window(self.main_window))
+        # Hızlı Arama ve alan doldurma pencereleri (kısayol yöneticisinin istekleriyle açılır)
+        from src.gui.snippet_popups import SnippetUI
+        self.snippet_ui = SnippetUI(self.hotkey_manager, self.settings_manager,
+                                    lang_provider=lambda: self.main_window.lang,
+                                    palette_provider=self.theme_manager.get_palette)
 
         # Initialize system tray
         self.tray_manager = TrayManager(
@@ -910,8 +915,10 @@ class FlexiKeyApp:
         from PyQt6 import sip
         from PyQt6.QtCore import QObject
         tray = getattr(self, 'tray_manager', None)
+        snippet_ui = getattr(self, 'snippet_ui', None)
         victims = [
             getattr(self, 'update_dialog', None),
+            getattr(snippet_ui, 'search_popup', None), getattr(snippet_ui, 'fill_dialog', None), snippet_ui,
             getattr(tray, 'quick_menu', None), getattr(tray, 'lang_menu', None), getattr(tray, 'theme_menu', None), getattr(tray, 'menu', None),
             tray, getattr(self, 'main_window', None),
         ]

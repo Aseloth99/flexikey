@@ -236,7 +236,9 @@ class ResultShapeTests(SandboxTestCase):
             for opt in command["options"]:
                 self.assertTrue(opt["name"].startswith("--") and opt["help"])
         options = {c["name"]: {o["name"]: o for o in c["options"]} for c in info["commands"]}
-        self.assertEqual(set(options["add-expansion"]), {"--trigger", "--text", "--text-stdin", "--secret"})
+        self.assertEqual(set(options["add-expansion"]), {"--trigger", "--text", "--text-stdin", "--secret", "--case",
+                                                         "--immediate", "--no-variables"})
+        self.assertEqual(options["add-expansion"]["--case"]["choices"], ["adapt", "exact"])
         self.assertEqual(options["list"]["--kind"]["choices"], ["expansions", "hotkeys"])
         self.assertNotIn("value", options["add-expansion"]["--secret"], "a flag takes no value")
         self.assertEqual(set(options["import"]), {"--allow-risky"})
@@ -579,7 +581,8 @@ class ListTests(SandboxTestCase):
                          ("notepad.exe", False))
         self.assertEqual(items["expansion:/sig"], {"id": "expansion:/sig", "kind": "expansion", "trigger": "/sig",
                                                    "text": "Saygılarımla", "enabled": True, "rich": False,
-                                                   "secret": False})
+                                                   "secret": False, "case": "exact", "immediate": False,
+                                                   "variables": False})
         self.assertEqual((items["expansion:/pw"]["text"], items["expansion:/pw"]["secret"]), (MASK, True))
         self.assertNotIn("locked", items["expansion:/pw"])
         self.assertEqual((items["expansion:/r"]["text"], items["expansion:/r"]["rich"]), ("Satır bir & iki\n\nüç", True))
@@ -719,11 +722,14 @@ class AddExpansionTests(SandboxTestCase):
         code, lines = run_cli("add-expansion", "--trigger", "  /sig ", "--text", "  Saygılarımla\nMustafa  \n")
         self.assertEqual(code, 0, lines)
         record = self.stored()["expansions"][-1]
-        self.assertEqual(record, settings_manager.new_expansion_record("/sig", "Saygılarımla\nMustafa"))
+        # pencere gibi: yeni genişletmede yazılışa göre büyük harf açık
+        self.assertEqual(record, settings_manager.new_expansion_record("/sig", "Saygılarımla\nMustafa", adapt_case=True))
+        self.assertEqual(record["case"], "adapt")
         self.assertNotIn("is_secret", record)
         self.assertEqual(final(lines)["item"], {"id": "expansion:/sig", "kind": "expansion", "trigger": "/sig",
                                                 "text": "Saygılarımla\nMustafa", "enabled": True, "rich": False,
-                                                "secret": False})
+                                                "secret": False, "case": "adapt", "immediate": False,
+                                                "variables": False})
         self.assertIs(final(lines)["app_running"], False)
         self.assertEqual([e["trigger"] for e in self.stored()["expansions"]], ["/old", "/sig"])
         self.assertTrue((self.config.parent / "config.json.bak").is_file(), "the window's save path keeps a backup")

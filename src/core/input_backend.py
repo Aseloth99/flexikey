@@ -15,6 +15,7 @@ Hiçbir yerde import anında platforma özgü modül (keyboard, pynput, winreg..
 
 from __future__ import annotations
 
+import contextlib
 import os
 import threading
 import time
@@ -41,6 +42,19 @@ class BackendStatus(NamedTuple):
 
 
 OK_STATUS = BackendStatus(True, STATUS_OK)
+
+
+class ExpansionPlan(NamedTuple):
+    """Genişletme anında yapılacak iş (HotkeyWorker.plan_expansion üretir, arka uç uygular): yazılan tetikleyici
+    (ve boşluk) geri silinir, ``text`` yazılır, imleç ``left`` adım sola gider, sonra ``after()`` çağrılır (ör. alan
+    doldurma penceresini açtırır). ``rich``: metin HTML'dir (yazılmaz, yapıştırılır; yalnızca yazılan tuş akışı yolu).
+    ``paste``: düz metin panodan yapıştırılır (panodan gelen satır sonları Enter olarak yazılmasın; sohbet
+    programlarında Enter iletiyi gönderir)."""
+    text: str
+    left: int = 0
+    after: Optional[Callable[[], None]] = None
+    rich: bool = False
+    paste: bool = False
 
 
 class BackendUnavailable(RuntimeError):
@@ -184,8 +198,14 @@ class InputBackend:
         return None
 
     # metin kısaltmaları (yalnızca native_abbreviations=True) -----------------------------
-    def add_abbreviation(self, trigger: str, replacement: str, allow: Optional[Callable[[], bool]] = None) -> None:
-        """allow: tetiklenince önce sorulur; False dönerse genişletme atlanır (yazılan metin olduğu gibi kalır)."""
+    def add_abbreviation(self, trigger: str, replacement: str, allow: Optional[Callable[[], bool]] = None,
+                         router: Any = None) -> None:
+        """allow: tetiklenince önce sorulur; False dönerse genişletme atlanır (yazılan metin olduğu gibi kalır).
+        router: verilirse kayıt "esnek" yoldan genişler (harf uyumu, boşluk beklemeden, değişkenler): eşleşmeyi
+        ``router.resolve_typed(kelime, anında)`` (snippets.Hit ya da None), yazılacağı ``router.plan_expansion(hit,
+        anında)`` (ExpansionPlan ya da None = atla) söyler; yazarken ``router.injecting()`` bağlamı açılır (yazılanlar
+        yazılan tuş akışına girmesin), yapıştırılacak metni ``router.deliver`` yazar. ``allow`` o zaman
+        kullanılmaz."""
         raise NotImplementedError
 
     def remove_abbreviation(self, trigger: str) -> None:
@@ -201,13 +221,18 @@ class InputBackend:
     def press_and_release(self, key: str) -> None:
         self.send(key)
 
+    def press_left(self, count: int) -> None:
+        """İmleci `count` adım sola götürür (değişkenli genişletmede imleç yeri)."""
+        for _ in range(int(count)):
+            self.press_and_release('left')
+
     def send_media(self, name: str) -> None:
         raise NotImplementedError
 
     # yazılan tuş akışı (zengin / yazılan metin genişletmeleri) ------------------------------
     def create_key_listener(self, on_key: Callable[[str, Optional[str]], None]) -> Any:
-        """``on_key(kind, char)`` çağıran dinleyici (start/stop/is_alive). kind: char|space|enter|other.
-        Desteklenmiyorsa None."""
+        """``on_key(kind, char)`` çağıran dinleyici (start/stop/is_alive). kind: char|space|enter|backspace|nav|
+        shortcut|other (bkz. ``classify_pynput_key``). Desteklenmiyorsa None."""
         return None
 
     # sağlık ----------------------------------------------------------------------------------
@@ -249,7 +274,7 @@ class UnavailableBackend(InputBackend):
     def unhook_all(self):
         return None
 
-    def add_abbreviation(self, trigger, replacement, allow=None):
+    def add_abbreviation(self, trigger, replacement, allow=None, router=None):
         return None
 
     def remove_abbreviation(self, trigger):
@@ -266,18 +291,29 @@ class UnavailableBackend(InputBackend):
 
 
 # ------------------------------------------------------------------ yazılan tuş sınıflandırması
-def classify_pynput_key(key: Any, keyboard_module: Any) -> Tuple[str, Optional[str]]:
-    """pynput tuşu -> ('char', c) | ('space', None) | ('enter', None) | ('other', None).
+_PYNPUT_NAV_KEYS = ("left", "right", "up", "down", "home", "end", "page_up", "page_down")
 
-    Eski HotkeyWorker davranışı: önce ``key.char``; yoksa Space/Enter; gerisi yok sayılır."""
+
+def classify_pynput_key(key: Any, keyboard_module: Any) -> Tuple[str, Optional[str]]:
+    """pynput tuşu -> ('char', c) | ('space', None) | ('enter', None) | ('backspace', None) | ('nav', None) |
+    ('other', None).
+
+    Önce ``key.char``; yoksa Space/Enter; Geri Silme kelimeden son karakteri siler; imleç tuşları (oklar, Home, End,
+    Page Up/Down) kelimeyi bitirir ve imlecin önünü bilinmez kılar; gerisi yok sayılır. Kısayol olarak basılan tuşları
+    ('shortcut') dinleyici ayırır."""
     char = getattr(key, "char", None)
     if char:
         return "char", char
     try:
-        if key == keyboard_module.Key.space:
+        keys = keyboard_module.Key
+        if key == keys.space:
             return "space", None
-        if key == keyboard_module.Key.enter:
+        if key == keys.enter:
             return "enter", None
+        if key == getattr(keys, "backspace", None):
+            return "backspace", None
+        if any(key == getattr(keys, name, None) for name in _PYNPUT_NAV_KEYS):
+            return "nav", None
     except Exception:
         pass
     return "other", None
@@ -285,6 +321,59 @@ def classify_pynput_key(key: Any, keyboard_module: Any) -> Tuple[str, Optional[s
 
 # ------------------------------------------------------------------ Windows: keyboard kütüphanesi
 _PRIVATE_API_WARNED: set = set()
+
+VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN = 0x11, 0x12, 0x5B, 0x5C
+VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU = 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5
+MODIFIER_VKS = (VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN)
+_EXTENDED_VKS = frozenset({VK_RCONTROL, VK_RMENU, VK_LWIN, VK_RWIN})
+_GET_ASYNC_KEY_STATE = None
+
+
+def _async_key_down(vk: int) -> bool:
+    """Tuş şu an fiziksel olarak basılı mı (işletim sisteminin durumu; kütüphanenin takibi gibi takılı kalmaz)."""
+    global _GET_ASYNC_KEY_STATE
+    try:
+        if _GET_ASYNC_KEY_STATE is None:
+            import ctypes
+            func = ctypes.WinDLL('user32').GetAsyncKeyState
+            func.argtypes = [ctypes.c_int]
+            func.restype = ctypes.c_short
+            _GET_ASYNC_KEY_STATE = func
+        return bool(_GET_ASYNC_KEY_STATE(vk) & 0x8000)
+    except Exception:
+        return False
+
+
+def _press_vk(vk: int) -> None:
+    """Tuşu basar (yalnızca basış; bırakışı kullanıcının parmağı yapar)."""
+    try:
+        import ctypes
+        user32 = ctypes.WinDLL('user32')
+        user32.keybd_event(vk, user32.MapVirtualKeyW(vk, 0) & 0xFF, 0x0001 if vk in _EXTENDED_VKS else 0, 0)
+    except Exception:
+        pass
+
+
+def altgr_down(key_down: Callable[[int], bool]) -> bool:
+    """AltGr basılı mı? Windows AltGr'yi sağ Alt + sol Ctrl olarak bildirir (Türkçe Q'da @, €). Sol Ctrl olmadan sağ
+    Alt (AltGr'siz düzenler, ör. ABD) düz Alt'tır; sol Alt, sağ Ctrl ya da Win de basılıysa bir kısayoldur."""
+    try:
+        if not (key_down(VK_RMENU) and key_down(VK_LCONTROL)):
+            return False
+        return not (key_down(VK_LMENU) or key_down(VK_RCONTROL) or key_down(VK_LWIN) or key_down(VK_RWIN))
+    except Exception:
+        return False
+
+
+def shortcut_modifier_down(key_down: Callable[[int], bool]) -> bool:
+    """Ctrl, Alt ya da Win basılı mı (AltGr hariç)? O zaman basılan tuş bir kısayolun parçasıdır: Boşluk kelime sonu,
+    harf kelimenin parçası değildir (Ctrl+Z iki kez "zz" yazmış sayılmaz). AltGr ile basılan tuş yazmadır."""
+    try:
+        if altgr_down(key_down):
+            return False
+        return bool(key_down(VK_CONTROL) or key_down(VK_MENU) or key_down(VK_LWIN) or key_down(VK_RWIN))
+    except Exception:
+        return False
 
 
 def _warn_private_api_once(name: str, detail: str = "") -> None:
@@ -299,15 +388,39 @@ def _warn_private_api_once(name: str, detail: str = "") -> None:
     log_warning(f"keyboard özel API'si kullanılamıyor: {name} {detail}".strip())
 
 
+_SIDED_MODIFIERS = ('alt', 'ctrl', 'shift', 'windows')
+DEFAULT_MODIFIER_NAMES = frozenset(
+    {'alt', 'alt gr', 'ctrl', 'shift', 'windows'}
+    | {f'{side} {name}' for side in ('left', 'right') for name in _SIDED_MODIFIERS}
+)
+
+
 class WindowsKeyboardBackend(InputBackend):
-    """Windows: ``keyboard`` kütüphanesi (WH_KEYBOARD_LL kancası) — önceki davranışın aynısı."""
+    """Windows: ``keyboard`` kütüphanesi (WH_KEYBOARD_LL kancası) — önceki davranışın aynısı.
+
+    Seçeneksiz düz kısaltmalar eskisi gibi ``keyboard.add_word_listener`` ile (her biri kendi dinleyicisi) genişler.
+    Harf uyumu, boşluk beklemeden genişleme ya da değişken içeren kayıtlar ise TEK bir dağıtıcı dinleyiciden geçer
+    (``_on_flex_event``): harf ve işaretler kelimeye eklenir, Geri Silme son karakteri siler, Boşluk eşleşmeyi dener,
+    harf olmayan diğer tuşlar kelimeyi bitirir; Ctrl/Alt/Win ile basılan tuşlar kısayoldur (kelimeyi siler). Boşluk
+    beklemeyen bir tetikleyici yalnızca önünde kelime sınırı olduğu BİLİNİYORSA genişler: 2 sn duraklama, imleç tuşu
+    ya da kısayoldan sonra imlecin önü bilinmez, önce bir boşluk/işaret yazılmalıdır ("bl…ok" "blok"un içinde
+    genişlemez). Hangi kaydın genişleyeceğini ve ne yazılacağını HotkeyWorker söyler (birebir tetikleyici her zaman
+    önce gelir: iki kayıt aynı kelimeyle genişlemez)."""
 
     name = "windows-keyboard"
     native_abbreviations = True
     needs_watchdog = True
     paste_keys = "ctrl+v"
 
-    def __init__(self, keyboard_module: Any = None, pynput_module: Any = None):
+    FLEX_TIMEOUT = 2.0      # keyboard.add_word_listener'ın varsayılanı: bu kadar duraklama kelimeyi siler
+    FLEX_MAX_WORD = 256     # dağıtıcının tuttuğu en uzun kelime (tetikleyiciler bundan kısa)
+    NAV_KEYS = frozenset({'left', 'right', 'up', 'down', 'home', 'end', 'page up', 'page down'})
+    BOUNDARY_KEYS = frozenset({'enter', 'tab'})
+    LOCK_KEYS = frozenset({'caps lock', 'num lock', 'scroll lock'})
+    UNKNOWN_BEFORE = '_'    # imlecin önü bilinmiyor: kelime karakteri varsayılır (boşluk beklemeyen tetikleyici için)
+
+    def __init__(self, keyboard_module: Any = None, pynput_module: Any = None,
+                 key_down: Optional[Callable[[int], bool]] = None, press_vk: Optional[Callable[[int], None]] = None):
         real_library = keyboard_module is None
         if real_library:
             import keyboard as keyboard_module      # yalnızca Windows'ta çağrılır (create_backend)
@@ -315,6 +428,26 @@ class WindowsKeyboardBackend(InputBackend):
         self._pynput = pynput_module
         self._pynput_tried = pynput_module is not None
         self._hook_reset = None
+        # Ctrl/Alt/Win + Boşluk genişletmez (bkz. shortcut_modifier_down). Testler sahte tuş durumu verir; sahte
+        # kütüphaneyle kurulan arka uç gerçek klavyenin durumuna bakmaz.
+        if key_down is None:
+            key_down = _async_key_down if real_library else (lambda _vk: False)
+        self.key_down = key_down
+        if press_vk is None:
+            press_vk = _press_vk if real_library else (lambda _vk: None)
+        self.press_vk = press_vk
+        try:
+            self._modifier_names = frozenset(getattr(keyboard_module, 'all_modifiers', None) or DEFAULT_MODIFIER_NAMES)
+        except TypeError:   # sahte modül
+            self._modifier_names = DEFAULT_MODIFIER_NAMES
+        # Esnek kısaltmalar: tetikleyici -> yönlendirici (HotkeyWorker); tek dağıtıcı kanca ve onun kelime durumu
+        self._flex: Dict[str, Any] = {}
+        self._flex_lock = threading.Lock()
+        self._flex_router = None
+        self._flex_remove = None
+        self._flex_current = ''
+        self._flex_bounded = False      # kelimenin önünde sınır olduğu biliniyor mu (boşluk, Enter, Tab yazıldı)
+        self._flex_time = -1.0
         if real_library:
             self.install_layout_names()
             self.install_hook_reset()
@@ -385,6 +518,12 @@ class WindowsKeyboardBackend(InputBackend):
             self.kb.unhook_all()
         except Exception as exc:
             log_error("keyboard.unhook_all basarisiz", exc)
+        # unhook_all esnek dağıtıcının kancasını da sildi; kayıtları HotkeyWorker._reregister_all yeniden ekler
+        with self._flex_lock:
+            self._flex.clear()
+            self._flex_remove = None
+            self._flex_current = ''
+            self._flex_bounded = False
         # unhook_all _hotkeys sozlugunu temizlemiyor; biz temizleyelim (ozel API: try/except + log)
         hotkeys = getattr(self.kb, '_hotkeys', None)
         if hotkeys is None:
@@ -399,7 +538,10 @@ class WindowsKeyboardBackend(InputBackend):
         return self.kb.hook(callback, suppress=False)
 
     # kısaltmalar
-    def add_abbreviation(self, trigger, replacement, allow=None):
+    def add_abbreviation(self, trigger, replacement, allow=None, router=None):
+        if router is not None:
+            self._add_flex(trigger, router)
+            return None
         if allow is None or not hasattr(self.kb, 'add_word_listener'):
             return self.kb.add_abbreviation(trigger, replacement)
         # keyboard.add_abbreviation ile aynı davranış (tetikleyici + boşluk silinir, yerine metin yazılır);
@@ -408,21 +550,168 @@ class WindowsKeyboardBackend(InputBackend):
         text = '\b' * (len(trigger) + 1) + replacement
 
         def callback():
+            if shortcut_modifier_down(self.key_down):
+                return      # Ctrl/Alt/Win + Boşluk bir kısayoldu (Boşluk yazılmadı): kısaltma olduğu gibi kalır
             try:
                 if not allow():
                     return
             except Exception:
                 pass
-            self.kb.write(text)
+            self._write(text)
 
         return self.kb.add_word_listener(trigger, callback, match_suffix=False, timeout=2)
 
     def remove_abbreviation(self, trigger):
+        with self._flex_lock:
+            was_flex = self._flex.pop(trigger, None) is not None
+            idle = not self._flex
+        if was_flex:
+            if idle:
+                self._unhook_flex()
+            return
         self.kb.remove_abbreviation(trigger)
+
+    # esnek kısaltmalar: tek dağıtıcı
+    def _add_flex(self, trigger, router):
+        with self._flex_lock:
+            self._flex[trigger] = router
+            self._flex_router = router
+            need_hook = self._flex_remove is None
+            if need_hook:
+                self._flex_current = ''
+                self._flex_bounded = False
+        if need_hook:
+            self._flex_remove = self.kb.hook(self._on_flex_event)
+
+    def _unhook_flex(self):
+        with self._flex_lock:
+            remove, self._flex_remove = self._flex_remove, None
+            self._flex_current = ''
+            self._flex_bounded = False
+        if callable(remove):
+            try:
+                remove()
+            except Exception:   # kanca yeniden kurulurken zaten silinmiş olabilir
+                pass
+
+    def flex_triggers(self) -> frozenset:
+        with self._flex_lock:
+            return frozenset(self._flex)
+
+    def _flex_reset(self, bounded: bool) -> None:
+        self._flex_current = ''
+        self._flex_bounded = bounded
+
+    def _on_flex_event(self, event):
+        """Esnek kısaltmaların dağıtıcısı (kütüphanenin olay iş parçacığı; kuralları sınıf açıklamasında). Bir
+        eşleşmeyi yalnızca o tetikleyici bu dağıtıcıya kayıtlıysa uygular. Hata kancayı düşürmez."""
+        try:
+            name = getattr(event, 'name', None)
+            if (getattr(event, 'event_type', None) == 'up' or name in self._modifier_names
+                    or name in self.LOCK_KEYS):
+                return
+            now = getattr(event, 'time', None)
+            now = time.time() if now is None else float(now)
+            if now - self._flex_time > self.FLEX_TIMEOUT:
+                self._flex_reset(bounded=False)     # duraklama: imleç başka bir yere gitmiş olabilir
+            self._flex_time = now
+            shortcut = shortcut_modifier_down(self.key_down)
+            if name == 'space':
+                word = self._flex_current
+                self._flex_reset(bounded=not shortcut)
+                if word and not shortcut:           # Ctrl/Alt/Win+Space bir kısayoldu, Boşluk yazılmadı
+                    self._flex_fire(word, immediate=False)
+            elif shortcut or not name:
+                self._flex_reset(bounded=False)     # Ctrl+Z, Ctrl+V, Ctrl+Geri Silme…: metin bilinmez değişti
+            elif name == 'backspace':
+                if self._flex_current:
+                    self._flex_current = self._flex_current[:-1]
+                else:
+                    self._flex_bounded = False      # kelimenin önündeki (bilinmeyen) metin siliniyor
+            elif len(name) > 1:
+                self._flex_reset(bounded=name in self.BOUNDARY_KEYS)
+            else:
+                current = (self._flex_current + name)[-self.FLEX_MAX_WORD:]
+                self._flex_current = current
+                probe = current if self._flex_bounded else self.UNKNOWN_BEFORE + current
+                if self._flex_fire(probe, immediate=True):
+                    self._flex_reset(bounded=True)
+        except Exception as exc:
+            log_error("Esnek kısaltma olayı işlenemedi", exc)
+
+    def _flex_fire(self, word: str, immediate: bool) -> bool:
+        """Kelime bir esnek tetikleyiciyle eşleşiyorsa uygular. Eşleşme kullanıldıysa (atlansa da) True."""
+        router = self._flex_router
+        if router is None:
+            return False
+        hit = router.resolve_typed(word, immediate)
+        if hit is None:
+            return False
+        with self._flex_lock:
+            mine = hit.trigger in self._flex
+        if not mine:
+            return False        # birebir eşleşen seçeneksiz kayıt: kendi dinleyicisi genişletir
+        plan = router.plan_expansion(hit, immediate)
+        if plan is None:
+            return True         # izin yok (uzak masaüstü, hariç program, açık pencere): yazılan kalır
+        erase = '\b' * (len(hit.typed) + (0 if immediate else 1))
+        injecting = getattr(router, 'injecting', None)
+        deliver = getattr(router, 'deliver', None)
+        with injecting() if callable(injecting) else contextlib.nullcontext():
+            if plan.paste and callable(deliver):
+                self._write(erase)
+                deliver(plan.text, plan.left, paste=True)
+            else:
+                self._write(erase + plan.text)
+                if plan.left > 0:
+                    self.press_left(plan.left)
+        if plan.after is not None:
+            try:
+                plan.after()
+            except Exception as exc:
+                log_error("Genişletme sonrası işi çalışmadı", exc)
+        return True
+
+    def _held_modifiers(self) -> List[int]:
+        try:
+            return [vk for vk in MODIFIER_VKS if self.key_down(vk)]
+        except Exception:
+            return []
+
+    def _repress(self, held: List[int]) -> None:
+        """Yazmadan önce basılı olan ve HÂLÂ basılı görünen değiştiricileri yeniden basar; arada bırakılana dokunmaz.
+        (Kütüphane yazdıktan sonra hepsini geri basıyordu: yazarken bırakılan Shift/Ctrl takılı kalıyordu.)"""
+        for vk in held:
+            try:
+                if self.key_down(vk):
+                    self.press_vk(vk)
+            except Exception:
+                pass
+
+    def _write(self, text: str) -> None:
+        """Metni yazar: kütüphane basılı değiştiricileri önce bırakır; geri basmayı biz yaparız (bkz. _repress)."""
+        held = self._held_modifiers()
+        self.kb.write(text, restore_state_after=False)
+        self._repress(held)
+
+    def press_left(self, count: int) -> None:
+        """İmleci `count` adım sola götürür; basılı kalmış bir değiştirici (Shift) seçime dönüştürmesin diye önce bırakılır."""
+        held = self._held_modifiers()
+        stash = getattr(self.kb, 'stash_state', None)
+        if callable(stash):
+            try:
+                stash()
+            except Exception:
+                pass
+        try:
+            for _ in range(int(count)):
+                self.kb.send('left')
+        finally:
+            self._repress(held)
 
     # enjeksiyon
     def write(self, text):
-        self.kb.write(text)
+        self._write(text)
 
     def send(self, keys):
         self.kb.send(keys)
@@ -751,7 +1040,7 @@ class PynputBackend(InputBackend):
         shortcut_like = ("win" in held) or ("ctrl" in held and "alt" not in held)
         kind, char = classify_pynput_key(key, self._pk)
         if shortcut_like:
-            kind, char = "other", None
+            kind, char = "shortcut", None
         for sub in subs:
             try:
                 sub.on_key(kind, char)

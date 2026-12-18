@@ -215,6 +215,23 @@ def remote_desktop_client(path: str) -> str:
     return name
 
 
+def foreground_exe_name(api=None) -> str:
+    """Öndeki pencerenin programının küçük harfli .exe adı ('' bulunamazsa ya da Windows dışında). Genişletme
+    yapılmayan programlar listesi bununla karşılaştırılır."""
+    global _process_api
+    try:
+        if api is None:
+            if not _is_windows():
+                return ''
+            if _process_api is None:
+                _process_api = _ProcessApi()
+            api = _process_api
+        path = api.foreground_path()
+        return path.replace('/', '\\').rsplit('\\', 1)[-1].strip().lower() if path else ''
+    except Exception:
+        return ''
+
+
 def foreground_remote_client(api=None) -> str:
     """Öndeki pencere bir uzak masaüstü istemcisiyse onun .exe adı, değilse (ya da bulunamazsa) ''. Yalnızca Windows."""
     global _process_api
