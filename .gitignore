@@ -1,25 +1,6 @@
-# Python
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-.pytest_cache/
-
-# Build output
+target/
+node_modules/
 build/
+.svelte-kit/
 dist/
-*.spec.bak
-
-# Local settings and logs
-config.json
-config_backup.json
-*.log
-
-# Editors and OS
-.vscode/
-.idea/
-*.swp
-*~
-.DS_Store
-Thumbs.db
-desktop.ini
+src-tauri/gen/
