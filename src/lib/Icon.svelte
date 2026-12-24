@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { hue } from "./hues";
+
   /** Line icons (24 px grid, 2 px stroke, round joins): the family's drawings plus FlexiKey's own. */
   const paths: Record<string, string> = {
     gear: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
@@ -74,7 +76,8 @@
     window: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M12 9v11"/>',
     ban: '<circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/>',
   };
-  let { name, size = 16 }: { name: string; size?: number } = $props();
+  /** `hued`: in the icon's own colour (menus, the settings' pages). */
+  let { name, size = 16, hued = false }: { name: string; size?: number; hued?: boolean } = $props();
 </script>
 
 <svg
@@ -86,6 +89,7 @@
   stroke-width="2"
   stroke-linecap="round"
   stroke-linejoin="round"
+  style:color={hued ? hue(name) : undefined}
   aria-hidden="true"
 >
   {@html paths[name] ?? ""}

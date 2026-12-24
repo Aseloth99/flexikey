@@ -1,5 +1,5 @@
 <script lang="ts">
-  /** Settings: a side menu of five pages; every change applies and is saved at once (store.set). */
+  /** Settings: a side menu of six pages; every change applies and is saved at once (store.set). */
   import Icon from "./Icon.svelte";
   import Switch from "./Switch.svelte";
   import KeyCapture from "./KeyCapture.svelte";
@@ -7,6 +7,7 @@
   import ExportDialog from "./ExportDialog.svelte";
   import ImportDialog from "./ImportDialog.svelte";
   import Dialog from "./Dialog.svelte";
+  import SyncPage from "./SyncPage.svelte";
   import { update } from "./update.svelte";
   import type { Key } from "./i18n";
   import type { Backup, HotkeyState, ImportPreview, ShortcutCheck } from "./api";
@@ -23,6 +24,7 @@
   const SECTION: Record<Section, { key: Key; icon: string }> = {
     general: { key: "secGeneral", icon: "gear" },
     typing: { key: "secExpansion", icon: "keyboard" },
+    sync: { key: "secSync", icon: "refresh" },
     backup: { key: "secBackup", icon: "archive" },
     update: { key: "secUpdates", icon: "update" },
     about: { key: "secAbout", icon: "info" },
@@ -165,7 +167,7 @@
   <nav class="side" aria-label={tr("settings")}>
     {#each SECTIONS as sec (sec)}
       <button class={{ on: store.section === sec }} aria-current={store.section === sec ? "page" : undefined} onclick={() => (store.section = sec)}>
-        <Icon name={SECTION[sec].icon} size={16} />
+        <Icon name={SECTION[sec].icon} size={16} hued />
         <span>{tr(SECTION[sec].key)}</span>
       </button>
     {/each}
@@ -283,18 +285,20 @@
                 <div class="ctx-backdrop" role="presentation" onmousedown={() => (programsOpen = false)}></div>
                 <div class="ctx programs" role="menu">
                   {#each programs as p (p.exe)}
-                    <button role="menuitem" onclick={() => addProgram(p.exe)}><Icon name="app" size={15} /><span class="pexe mono">{p.exe}</span><span class="ptitle">{p.title}</span></button>
+                    <button role="menuitem" onclick={() => addProgram(p.exe)}><Icon name="app" size={15} hued /><span class="pexe mono">{p.exe}</span><span class="ptitle">{p.title}</span></button>
                   {:else}
                     <p class="hint empty">{tr("excludedNoneOpen")}</p>
                   {/each}
                   <hr />
-                  <button role="menuitem" onclick={browseProgram}><Icon name="folder" size={15} />{tr("excludedBrowse")}</button>
+                  <button role="menuitem" onclick={browseProgram}><Icon name="folder" size={15} hued />{tr("excludedBrowse")}</button>
                 </div>
               {/if}
             </div>
           </div>
         </div>
       </section>
+    {:else if store.section === "sync"}
+      <SyncPage />
     {:else if store.section === "backup"}
       <section class="card">
         <h3 class="card-title"><Icon name="file" size={15} />{tr("groupData")}</h3>

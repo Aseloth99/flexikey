@@ -9,8 +9,8 @@ import { call, errorKey, onFired, onNotify, onOpenSettings, onState, type Comman
 import { detectSystemLang, resolveAccent, resolveDesign, resolveLang, resolveTheme } from "./prefs";
 
 export type View = "main" | "settings" | "expansion" | "hotkey";
-export type Section = "general" | "typing" | "backup" | "update" | "about";
-export const SECTIONS: readonly Section[] = ["general", "typing", "backup", "update", "about"];
+export type Section = "general" | "typing" | "sync" | "backup" | "update" | "about";
+export const SECTIONS: readonly Section[] = ["general", "typing", "sync", "backup", "update", "about"];
 export type Tab = "expansions" | "hotkeys";
 
 /** The setting keys of set_setting, by the field of SettingsView they change. */

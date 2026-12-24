@@ -42,6 +42,8 @@ kısayolları, genişletmeleri ve gizli metinleri korur.
 - **Hızlı Arama**: tetikleyiciyi hatırlamadan, tetikleyicisinden ya da metninden bir genişletmeyi bulup yazdırın.
 - Her kartta kullanım sayısı (son kullanım ipucunda) ve kendi sürükle-bırak sıranızın yanında **En Çok Kullanılan**
   sırası.
+- **Eşitleme**: OneDrive, Google Drive ya da ağınızdaki kendi klasörünüz üzerinden bütün bilgisayarlarınızda aynı kısaltmalar.
+  Son değişiklik kalır, silinen her yerde silinir, kısayollar yalnızca isterseniz; bize ait bir sunucu yoktur.
 - Değişikliklerden önce ayarların **otomatik yedekleri**; Ayarlar'da geri yükleme sayfası.
 - Parolalar için gizli metin: listelerde, bildirimlerde ve günlükte hiç görünmez, Windows hesabınıza şifrelenerek
   saklanır.
@@ -146,7 +148,7 @@ Kapat, yeniden başlat, oturumu kapat ve geri dönüşüm kutusunu boşalt her z
 | Tepsi | Pencereyi kapatmak uygulamayı tepside tutar. Simgeye tıklamak pencereyi açar; menüde Göster/Gizle, Ayarlar, Tümünü Duraklat, Hızlı Arama, Yeniden Yükle, Tema ve Çıkış vardır. |
 | Tek kopya | İkinci bir kopya açmak ilkinin penceresini öne getirir. |
 | Açılışta Başlat | `HKCU\...\Run` altında bir değer (Tepside Simge Durumunda Başlat açıksa `--minimized` ile). |
-| Ayarlar | Genel (dil, tasarım, tema, vurgu rengi, başlangıç seçenekleri, bildirimler), Yazma (geri alma, Hızlı Arama ve Tümünü Duraklat kısayolları, genişletme yapılmayan programlar, uzak masaüstü pencereleri, kullanım sayıları), Yedekleme (dışa aktar, içe aktar, otomatik yedekler), Güncellemeler, Hakkında. |
+| Ayarlar | Genel (dil, tasarım, tema, vurgu rengi, başlangıç seçenekleri, bildirimler), Yazma (geri alma, Hızlı Arama ve Tümünü Duraklat kısayolları, genişletme yapılmayan programlar, uzak masaüstü pencereleri, kullanım sayıları), Yedekleme (dışa aktar, içe aktar, otomatik yedekler), Eşitleme (klasör, diğer bilgisayarlar, kısayollar da), Güncellemeler, Hakkında. |
 
 ## Kurulum
 

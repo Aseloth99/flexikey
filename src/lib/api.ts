@@ -39,6 +39,11 @@
  *   import_apply({ what, merge })                 -> ImportReport
  *   list_backups()                                -> Backup[]
  *   restore_backup({ path })                      -> null
+ *   sync_suggestions()                            -> string[]    folders worth offering (this PC's OneDrive)
+ *   sync_choose({ path })                         -> SyncResult  begins to sync. Errors: sync_bad_folder, sync_write_failed, …
+ *   sync_stop()                                   -> null
+ *   sync_hotkeys({ on })                          -> null
+ *   sync_open_folder()                            -> null
  *   reset_usage() / open_data_folder() / reload_settings()   -> null
  *   open_link({ url })                            -> boolean     only https links on macik.com.tr open
  *   popup_state()                                 -> PopupRequest | null
@@ -166,6 +171,26 @@ export interface AppView {
   notice: Notice | null;
   secretsAvailable: boolean;
   dataDir: string;
+  sync: SyncView;
+}
+
+/** The same items on other PCs, through a shared folder. */
+export interface SyncView {
+  state: "off" | "ok" | "folder_missing" | "write_failed" | "save_failed";
+  folder: string | null;
+  hotkeys: boolean;
+  /** The other PCs; `at` = when their items last changed (ms). */
+  devices: { name: string; at: number }[];
+  /** Another PC runs a newer FlexiKey, whose file this one cannot read. */
+  tooNew: boolean;
+}
+
+/** What the first round brought. */
+export interface SyncResult {
+  added: number;
+  updated: number;
+  removed: number;
+  devices: number;
 }
 
 export interface Warning {

@@ -20,6 +20,7 @@ import type {
   PopupRequest,
   SearchRow,
   SettingsView,
+  SyncView,
   ThemeMode,
   Toast,
   TrayMenuState,
@@ -193,6 +194,14 @@ export function createMock(search: string): Backend {
   let rev = 1;
 
   const listeners = { state: [] as ((s: AppView) => void)[], notify: [] as ((t: Toast) => void)[], fired: [] as ((f: Fired) => void)[], capture: [] as ((c: CaptureEvent) => void)[] };
+  const syncScene = q.get("sync") ?? "off";
+  let sync: SyncView = {
+    state: syncScene === "missing" ? "folder_missing" : syncScene === "off" ? "off" : "ok",
+    folder: syncScene === "off" ? null : "C:\\Users\\Kullanici\\OneDrive",
+    hotkeys: false,
+    devices: syncScene === "off" || syncScene === "alone" ? [] : [{ name: "DIZUSTU", at: Date.now() - 12 * 60_000 }, { name: "OKUL-PC", at: Date.now() - 26 * 3600_000 }],
+    tooNew: syncScene === "new",
+  };
   const view = (): AppView => ({
     rev,
     version: "2.0.0",
@@ -204,6 +213,7 @@ export function createMock(search: string): Backend {
     notice: q.get("notice") === "1" ? { id: "n1", text: lang === "tr" ? "Yeni sürümde Hızlı Arama değişkenleri de gösteriyor." : "Quick Search now shows variables too.", url: "https://macik.com.tr", level: "info" } : null,
     secretsAvailable: true,
     dataDir: "C:\\Users\\Kullanici\\AppData\\Roaming\\FlexiKey",
+    sync: { ...sync },
   });
   const changed = () => {
     rev++;
@@ -445,6 +455,20 @@ export function createMock(search: string): Backend {
         return !!update.offer;
       case "tray_menu_state":
         return menu();
+      case "sync_suggestions":
+        return q.get("onedrive") === "0" ? [] : ["C:\\Users\\Kullanici\\OneDrive"];
+      case "sync_choose":
+        sync = { ...sync, state: "ok", folder: String(args.path), devices: [{ name: "DIZUSTU", at: Date.now() - 12 * 60_000 }] };
+        changed();
+        return { added: 7, updated: 1, removed: 0, devices: 1 };
+      case "sync_stop":
+        sync = { ...sync, state: "off", folder: null, devices: [] };
+        changed();
+        return null;
+      case "sync_hotkeys":
+        sync = { ...sync, hotkeys: args.on === true };
+        changed();
+        return null;
       case "restore_backup":
       case "reset_usage":
       case "reload_settings":

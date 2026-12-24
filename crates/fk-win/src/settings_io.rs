@@ -415,7 +415,7 @@ impl<'a> Store<'a> {
         if strict {
             self.daily_copy(&now);
         }
-        self.rotate_backup(&now);
+        self.rotate_backup(&now, false);
         atomic_write(&self.path, &data, Some((&bak_path(&self.path), &is_valid_config))).map_err(SaveError::Io)?;
         self.known = Some(signature(&self.path));
         Ok(())
@@ -433,12 +433,17 @@ impl<'a> Store<'a> {
         }
     }
 
-    fn rotate_backup(&self, now: &NaiveDateTime) {
+    /// A backup of the file as it is, however new the last one is (before other PCs' items come in).
+    pub fn backup_now(&self) {
+        self.rotate_backup(&Local::now().naive_local(), true);
+    }
+
+    fn rotate_backup(&self, now: &NaiveDateTime, at_once: bool) {
         let dir = backups_dir(&self.path);
         let names: Vec<String> = fs::read_dir(&dir)
             .map(|it| it.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect())
             .unwrap_or_default();
-        if !backup::due(&names, now) {
+        if !at_once && !backup::due(&names, now) {
             return;
         }
         let Ok(old) = fs::read(&self.path) else { return };

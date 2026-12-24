@@ -337,17 +337,17 @@
   <div class="ctx-backdrop" role="presentation" onmousedown={closeMenu} oncontextmenu={(e) => { e.preventDefault(); closeMenu(); }}></div>
   <div class="ctx" role="menu" bind:this={menuEl} style:left="{menu.x}px" style:top="{menu.y}px">
     {#if !menuItems.many}
-      <button role="menuitem" onclick={() => { const id = menu!.id; closeMenu(); edit(id); }}><Icon name="edit" size={15} />{tr("menuEdit")}</button>
+      <button role="menuitem" onclick={() => { const id = menu!.id; closeMenu(); edit(id); }}><Icon name="edit" size={15} hued />{tr("menuEdit")}</button>
     {/if}
     <button role="menuitem" onclick={() => { const m = menu!; closeMenu(); void toggle(m.ids, menuItems!.anyOff); }}>
-      <Icon name={menuItems.anyOff ? "play" : "pause"} size={15} />{menuItems.anyOff ? tr("menuEnable") : tr("menuDisable")}
+      <Icon name={menuItems.anyOff ? "play" : "pause"} size={15} hued />{menuItems.anyOff ? tr("menuEnable") : tr("menuDisable")}
     </button>
     {#if !menuItems.many && !menuItems.locked}
-      <button role="menuitem" onclick={() => { const id = menu!.id; closeMenu(); void copy(id); }}><Icon name="copy" size={15} />{tr("menuCopy")}</button>
+      <button role="menuitem" onclick={() => { const id = menu!.id; closeMenu(); void copy(id); }}><Icon name="copy" size={15} hued />{tr("menuCopy")}</button>
     {/if}
     <hr />
     <button role="menuitem" class="danger" onclick={() => { const m = menu!; closeMenu(); void remove(m.ids); }}>
-      <Icon name="trash" size={15} />{menuItems.many ? `${tr("menuDelete")} (${menu.ids.length})` : tr("menuDelete")}
+      <Icon name="trash" size={15} hued />{menuItems.many ? `${tr("menuDelete")} (${menu.ids.length})` : tr("menuDelete")}
     </button>
   </div>
 {/if}

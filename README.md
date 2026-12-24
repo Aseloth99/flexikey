@@ -41,6 +41,8 @@ an update keeps every hotkey, expansion and secret.
 - **Quick Search**: find an expansion by its trigger or its text and type it, without remembering the trigger.
 - Use counts on every card (with the last use in its tooltip) and a **Most Used** order next to your own
   drag-and-drop order.
+- **Sync**: the same abbreviations on all your computers, through a folder of your own on OneDrive, Google Drive or your
+  network. The later change wins, a deletion is a deletion everywhere, hotkeys only if you want; no server of ours.
 - **Automatic backups** of the settings before changes, with a restore page in Settings.
 - Secret text for passwords: never shown in the lists, notifications or log, stored encrypted for your Windows account.
 - Programs without expansion (games, code editors) and remote desktop windows are left alone if you want.
@@ -143,7 +145,7 @@ are previewed first, and destructive commands, program launches and custom comma
 | Tray | Closing the window keeps the app in the tray. A click on the icon opens the window; the menu offers Show/Hide, Settings, Pause All, Quick Search, Reload, Theme and Exit. |
 | Single instance | Starting a second copy brings the window of the first one forward. |
 | Start at Login | A value under `HKCU\...\Run` (with `--minimized` when Start Minimized is on). |
-| Settings | General (language, design, theme, accent, start options, notifications), Typing (undo, Quick Search and Pause All hotkeys, programs without expansions, remote desktop windows, use counts), Backup (export, import, automatic backups), Updates, About. |
+| Settings | General (language, design, theme, accent, start options, notifications), Typing (undo, Quick Search and Pause All hotkeys, programs without expansions, remote desktop windows, use counts), Backup (export, import, automatic backups), Sync (the folder, the other computers, hotkeys too), Updates, About. |
 
 ## Installation
 

@@ -16,6 +16,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use app_shell::update::Updates;
+use crate::sync::{self, Sync};
 use crate::{popup, tray};
 
 /// Seals and opens secret values (DPAPI, the current Windows account).
@@ -56,6 +57,8 @@ pub struct AppState {
     pub toasts: app_shell::toast::Toasts,
     /// Quick Search, fill-in forms and confirmations (popup.rs).
     pub popups: popup::Popups,
+    /// The same items on the user's other PCs (sync.rs).
+    pub sync: Sync,
 }
 
 /// A warning for the window: a key of the UI's dictionary and its argument.
@@ -63,6 +66,11 @@ pub struct AppState {
 pub struct WarningView {
     pub key: &'static str,
     pub arg: String,
+}
+
+/// Items may be missing after this load: they were not deleted by the user.
+fn may_miss_items(w: &Warning) -> bool {
+    !matches!(w, Warning::SecretLocked(_))
 }
 
 pub fn warning_view(w: &Warning) -> WarningView {
@@ -80,11 +88,16 @@ pub fn warning_view(w: &Warning) -> WarningView {
 impl AppState {
     /// Loads the settings (never fails: a broken file is set aside and the backup or the defaults are used).
     pub fn load(dir: PathBuf, update: Updates) -> AppState {
-        let path = settings_io::config_path();
+        AppState::load_from(settings_io::config_path(), dir, update)
+    }
+
+    fn load_from(path: PathBuf, dir: PathBuf, update: Updates) -> AppState {
         let first_run = !path.exists();
         let mut store = Store::new(path, &CODEC);
         let (settings, warnings) = store.load();
         crate::lang::set_turkish(crate::lang::ui_turkish(&settings.language()));
+        let sync = Sync::load(&dir);
+        sync.rejoin.store(first_run || warnings.iter().any(may_miss_items), Ordering::SeqCst);
         let usage = std::fs::read(dir.join("usage.json")).map(|b| Usage::parse(&b)).unwrap_or_default();
         AppState {
             settings: Mutex::new(settings),
@@ -102,6 +115,7 @@ impl AppState {
             dir,
             toasts: app_shell::toast::Toasts::new(),
             popups: popup::Popups::new(),
+            sync,
         }
     }
 
@@ -175,15 +189,25 @@ impl AppState {
         Ok(out)
     }
 
+    /// The settings as the file has them now. `incomplete`: what is missing was not deleted by the user (told to the sync
+    /// under the same lock, so that no round sees the one without the other).
+    fn replace_settings(&self, s: &Settings, incomplete: bool) {
+        let mut guard = lock(&self.settings);
+        if incomplete {
+            self.sync.rejoin.store(true, Ordering::SeqCst);
+        }
+        *guard = s.clone();
+    }
+
     /// The settings file changed outside the app (the CLI, an editor): read strictly and used silently. A broken or
     /// unreadable file is never repaired from here; it is reported once per state (`Err`).
     pub fn reload_external(&self) -> Option<Result<(), Unavailable>> {
         let changed = lock(&self.store).read_external_change()?;
         match changed {
-            Ok((s, _report)) => {
+            Ok((s, report)) => {
                 *lock(&self.external_bad) = None;
                 let language_changed = self.with_settings(|old| old.language() != s.language());
-                *lock(&self.settings) = s.clone();
+                self.replace_settings(&s, !report.invalid.is_empty());
                 if language_changed {
                     crate::lang::set_turkish(crate::lang::ui_turkish(&s.language()));
                 }
@@ -207,7 +231,7 @@ impl AppState {
     pub fn reload(&self) -> Vec<Warning> {
         let (s, warnings) = lock(&self.store).load();
         crate::lang::set_turkish(crate::lang::ui_turkish(&s.language()));
-        *lock(&self.settings) = s.clone();
+        self.replace_settings(&s, warnings.iter().any(may_miss_items));
         self.apply_to_engine(&s);
         if let Some(e) = self.engine.get() {
             e.refresh();
@@ -226,6 +250,10 @@ impl AppState {
 
     pub fn backups(&self) -> Vec<(chrono::NaiveDateTime, PathBuf)> {
         lock(&self.store).backups()
+    }
+
+    pub fn backup_now(&self) {
+        lock(&self.store).backup_now();
     }
 
     /// Restores a backup: its items and settings replace the current ones (the current file is backed up first by
@@ -343,8 +371,19 @@ impl AppState {
             "notice": notice,
             "secretsAvailable": fk_win::dpapi::protect("x").is_some(),
             "dataDir": self.dir.display().to_string(),
+            "sync": sync_view(&self.sync.view()),
         })
     }
+}
+
+fn sync_view(v: &sync::View) -> Value {
+    json!({
+        "state": v.state.word(),
+        "folder": v.folder.as_ref().map(|f| f.display().to_string()),
+        "hotkeys": v.hotkeys,
+        "devices": v.devices.iter().map(|(name, at)| json!({ "name": name, "at": at })).collect::<Vec<_>>(),
+        "tooNew": v.too_new,
+    })
 }
 
 /// The value as the list shows it: secrets masked, rich text as plain text, a command by its name.
@@ -407,6 +446,19 @@ fn expansion_view(index: usize, r: &ExpansionRecord, c: fk_core::usage::Counter)
         "uses": c.count,
         "lastUsed": c.last,
     })
+}
+
+#[cfg(test)]
+impl AppState {
+    /// A whole PC in a folder of its own, for the tests of sync.rs.
+    pub fn in_folder(dir: &std::path::Path, pc: &str) -> AppState {
+        std::fs::create_dir_all(dir).unwrap();
+        let mut state = AppState::load_from(dir.join("config.json"), dir.into(), Updates::restore(dir, dir));
+        let rejoin = state.sync.rejoin.load(Ordering::SeqCst);
+        state.sync = Sync::load_as(dir, pc);
+        state.sync.rejoin.store(rejoin, Ordering::SeqCst);
+        state
+    }
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@ mod host;
 mod kit_tests;
 mod popup;
 mod shell;
+mod sync;
 mod tray;
 
 use std::sync::atomic::Ordering;
@@ -268,6 +269,11 @@ pub fn run() {
             commands::list_backups,
             commands::restore_backup,
             commands::reset_usage,
+            commands::sync_suggestions,
+            commands::sync_choose,
+            commands::sync_stop,
+            commands::sync_hotkeys,
+            commands::sync_open_folder,
             commands::open_data_folder,
             commands::open_link,
             commands::reload_settings,
@@ -353,6 +359,8 @@ pub fn run() {
             std::thread::Builder::new().name("FlexiKey-emitter".into()).spawn(move || emitter(h, st))?;
             let (h, st) = (app.handle().clone(), state.clone());
             std::thread::Builder::new().name("FlexiKey-settings".into()).spawn(move || watcher(h, st))?;
+
+            sync::spawn(app.handle())?;
 
             std::thread::spawn(updater::remove_stale_download);
             start::confirm_after_a_minute();

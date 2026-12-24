@@ -706,6 +706,40 @@ pub fn reset_usage(state: S) {
     state.reset_usage();
 }
 
+// ------------------------------------------------------------------ the same items on other PCs (sync.rs)
+
+/// Folders worth offering (the OneDrive of this PC).
+#[tauri::command(async)]
+pub fn sync_suggestions() -> Vec<String> {
+    crate::sync::suggestions().iter().map(|p| p.display().to_string()).collect()
+}
+
+/// Begins to sync through this folder. What the first round brought: `{ added, updated, removed, devices }`.
+#[tauri::command(async)]
+pub fn sync_choose(state: S, path: String) -> Result<Value, String> {
+    let changes = state.sync.choose(&state, &PathBuf::from(path))?;
+    Ok(json!({
+        "added": changes.added, "updated": changes.updated, "removed": changes.removed, "devices": state.sync.view().devices.len(),
+    }))
+}
+
+#[tauri::command(async)]
+pub fn sync_stop(state: S) {
+    state.sync.stop(&state);
+}
+
+#[tauri::command(async)]
+pub fn sync_hotkeys(state: S, on: bool) {
+    state.sync.set_hotkeys(&state, on);
+}
+
+#[tauri::command(async)]
+pub fn sync_open_folder(state: S) {
+    if let Some(folder) = state.sync.view().folder {
+        let _ = crate::spawn_quiet("explorer.exe", &[&folder.display().to_string()]);
+    }
+}
+
 /// The app folder in Explorer (settings, backups, log).
 #[tauri::command]
 pub fn open_data_folder(state: S) {

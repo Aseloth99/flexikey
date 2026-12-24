@@ -10,6 +10,7 @@ pub mod import_export;
 pub mod records;
 pub mod search;
 pub mod shortcut;
+pub mod sync;
 pub mod text;
 pub mod tracker;
 pub mod usage;
