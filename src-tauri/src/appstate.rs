@@ -149,7 +149,9 @@ impl AppState {
     /// The engine gets the items and options of `s`.
     fn apply_to_engine(&self, s: &Settings) {
         if let Some(e) = self.engine.get() {
-            e.apply(s.hotkeys.clone(), s.expansions.clone(), Options::from_settings(s, !crate::lang::turkish()));
+            let mut opts = Options::from_settings(s, !crate::lang::turkish());
+            opts.ask_first = self.sync.asks(s);
+            e.apply(s.hotkeys.clone(), s.expansions.clone(), opts);
         }
     }
 
@@ -256,15 +258,24 @@ impl AppState {
         lock(&self.store).backup_now();
     }
 
-    /// Restores a backup: its items and settings replace the current ones (the current file is backed up first by
-    /// the save itself).
+    /// Everything is about to be replaced: what is here now goes to the backups (whenever the last one was).
+    pub fn replace_all<R>(&self, f: impl FnOnce(&mut Settings) -> R) -> Result<R, String> {
+        self.backup_now();
+        self.change(|s| {
+            let before = s.clone();
+            let out = f(s);
+            if self.sync.is_on() {
+                fk_core::sync::keep_secrets(&before, s);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Restores a backup: its items and settings replace the current ones.
     pub fn restore_backup(&self, path: &std::path::Path) -> Result<(), String> {
         let data = settings_io::read_with_retry(path).map_err(|_| "read_failed".to_string())?;
         let (restored, _) = Settings::parse(&data, &CODEC).map_err(|_| "invalid_file".to_string())?;
-        self.change(|s| {
-            *s = restored;
-            Ok(())
-        })
+        self.replace_all(|s| *s = restored)
     }
 
     // ---------------------------------------------------------------- use counts (usage.json)

@@ -4,13 +4,14 @@
 //! value). In the folder every PC has one file of its own: `FlexiKey\<PC name>-<id>.json`. A round reads the others',
 //! brings the settings in step and writes its own. The settings are saved first: whatever breaks in between, the next
 //! round finds the same items again and nothing looks deleted.
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use fk_core::config::Settings;
 use fk_core::sync::{self as rules, Changes, Known, Shared, Unusable};
 use fk_win::settings_io::{Signature, atomic_write, read_with_retry, signature};
 use serde_json::{Value, json};
@@ -22,6 +23,11 @@ use crate::appstate::AppState;
 const LOOK: Duration = Duration::from_secs(5);
 /// After a save that failed (a full disk) the next try waits.
 const AFTER_FAILURE: Duration = Duration::from_secs(60);
+/// This PC's file says at least this often that the PC is still there.
+const SIGN_OF_LIFE_MS: i64 = 30 * 24 * 3600 * 1000;
+/// At most so many files are read, and so much of them kept.
+const MAX_FILES: usize = 64;
+const MAX_TOTAL: u64 = 5 * rules::MAX_FILE_BYTES;
 const SUBFOLDER: &str = "FlexiKey";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -65,7 +71,8 @@ pub struct View {
 
 struct Read {
     signature: Signature,
-    shared: Option<Shared>,
+    bytes: u64,
+    shared: Option<Arc<Shared>>,
     too_new: bool,
 }
 
@@ -78,6 +85,8 @@ struct Work {
     /// `sync.json` as it is on disk.
     saved: Vec<u8>,
     files: HashMap<PathBuf, Read>,
+    /// The state of the settings (`AppState::rev`) the last complete round saw.
+    seen: Option<u64>,
 }
 
 pub struct Sync {
@@ -88,6 +97,8 @@ pub struct Sync {
     view: Mutex<View>,
     /// The settings here cannot be trusted to be complete (a damaged or missing file): what is known comes back.
     pub rejoin: AtomicBool,
+    /// `Known::ask`, for the engine (which asks while a round holds `work`).
+    asks: Mutex<BTreeMap<String, String>>,
 }
 
 fn new_id() -> String {
@@ -122,18 +133,23 @@ impl Sync {
         let file = dir.join("sync.json");
         let saved = read_with_retry(&file).unwrap_or_default();
         let v: Value = serde_json::from_slice(&saved).unwrap_or_default();
+        let mut known = Known::read(&v);
+        let hotkeys = v.get("hotkeys") == Some(&Value::Bool(true));
+        known.hotkeys_joined &= hotkeys;
+        let asks = Mutex::new(known.ask.clone());
         let text = |key: &str| v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
         let work = Work {
             folder: text("folder").map(PathBuf::from),
-            hotkeys: v.get("hotkeys") == Some(&Value::Bool(true)),
+            hotkeys,
             device: text("device").unwrap_or_else(new_id),
-            known: Known::read(&v),
+            known,
             saved,
             files: HashMap::new(),
+            seen: None,
         };
         let state = if work.folder.is_some() { State::Ok } else { State::Off };
         let view = View { state, folder: work.folder.clone(), hotkeys: work.hotkeys, ..View::default() };
-        Sync { file, pc: pc.into(), work: Mutex::new(work), view: Mutex::new(view), rejoin: AtomicBool::new(false) }
+        Sync { file, pc: pc.into(), work: Mutex::new(work), view: Mutex::new(view), rejoin: AtomicBool::new(false), asks }
     }
 
     pub fn view(&self) -> View {
@@ -142,6 +158,29 @@ impl Sync {
 
     pub fn is_on(&self) -> bool {
         lock(&self.view).folder.is_some()
+    }
+
+    /// The hotkeys of `s` that came from the folder, start a program and were never allowed here.
+    pub fn asks(&self, s: &Settings) -> HashSet<String> {
+        let asks = lock(&self.asks);
+        let asked = |r: &&fk_core::records::HotkeyRecord| asks.get(&format!("h:{}", r.identity())).is_some_and(|what| rules::starts(r).as_ref() == Some(what));
+        if asks.is_empty() { HashSet::new() } else { s.hotkeys.iter().filter(asked).map(|r| r.identity()).collect() }
+    }
+
+    /// The user said yes to a hotkey that came from the folder and to what it starts (only to that: a round may have
+    /// brought something else while the question was open).
+    pub fn allow(&self, id: &str, command: &str) {
+        let key = format!("h:{id}");
+        let answered = |asks: &mut BTreeMap<String, String>| {
+            let same = asks.get(&key).and_then(|what| what.split_once(": ")).is_some_and(|(_, c)| c == command);
+            same && asks.remove(&key).is_some()
+        };
+        answered(&mut lock(&self.asks));
+        let mut w = lock(&self.work);
+        answered(&mut lock(&self.asks)); // a round that was going on may have put it back
+        if answered(&mut w.known.ask) {
+            let _ = self.save(&mut w);
+        }
     }
 
     fn save(&self, w: &mut Work) -> std::io::Result<()> {
@@ -190,8 +229,10 @@ impl Sync {
         if let Some(folder) = w.folder.take() {
             let _ = std::fs::remove_file(self.own_file(&folder, &w.device));
         }
-        w.known = Known::default();
+        // what came from the folder stays, and so does the question about it
+        w.known = Known { ask: std::mem::take(&mut w.known.ask), ..Known::default() };
         w.files.clear();
+        w.seen = None;
     }
 
     pub fn stop(&self, app: &AppState) {
@@ -203,13 +244,8 @@ impl Sync {
 
     pub fn set_hotkeys(&self, app: &AppState, on: bool) {
         let mut w = lock(&self.work);
-        if on && !w.hotkeys && w.folder.is_some() {
-            // the hotkeys join now, the way everything did in the beginning: first what is known of the expansions is
-            // brought up to date, for joining takes nothing as deleted
-            self.round_with(app, &mut w);
-            w.known.joined = false;
-        }
         w.hotkeys = on;
+        w.seen = None;
         lock(&self.view).hotkeys = on;
         self.round_with(app, &mut w);
         let _ = self.save(&mut w);
@@ -237,35 +273,46 @@ impl Sync {
     fn round_with(&self, app: &AppState, w: &mut Work) -> Changes {
         let Some(folder) = w.folder.clone() else { return Changes::default() };
         let mut view = View { folder: Some(folder.clone()), hotkeys: w.hotkeys, ..View::default() };
-        if !folder.is_dir() {
-            view.state = State::FolderMissing;
-            view.devices = self.view().devices;
-            self.show(app, view);
+        let rev = app.rev.load(Ordering::Relaxed);
+        let there = folder.is_dir();
+        let news = there && read_files(&shared_dir(&folder), &mut w.files);
+        // nothing new, neither here nor there
+        let last = if there { State::Ok } else { State::FolderMissing };
+        if !news && w.seen == Some(rev) && self.view().state == last && !self.rejoin.load(Ordering::SeqCst) {
             return Changes::default();
         }
-        read_files(&shared_dir(&folder), &mut w.files);
         // a copied program folder brings its id along: two PCs must never write the same file
         let mut own = self.own_file(&folder, &w.device);
         if w.files.values().filter_map(|f| f.shared.as_ref()).any(|s| s.device == w.device && s.name != self.pc) {
             w.device = new_id();
             own = self.own_file(&folder, &w.device);
         }
-        let others: Vec<Shared> = w.files.values().filter_map(|f| f.shared.clone()).filter(|s| s.device != w.device).collect();
+        let read: Vec<Arc<Shared>> = w.files.values().filter_map(|f| f.shared.clone()).collect();
+        let files: Vec<&Shared> = read.iter().map(|s| s.as_ref()).collect();
+        // while the folder is away, only what changes here is noted
+        let files = there.then_some(files.as_slice());
 
         let now = chrono::Utc::now().timestamp_millis();
         let one = |s: &mut _, rejoin: bool| {
             let mut known = w.known.clone();
             known.joined &= !rejoin;
-            let changes = rules::round(s, &mut known, &others, &w.device, w.hotkeys, now);
+            known.hotkeys_joined &= !rejoin;
+            let changes = rules::round(s, &mut known, files, &w.device, w.hotkeys, now);
             (known, changes)
         };
         // Most rounds change nothing: tried on a copy first, saved only when there is something to save.
         let (mut settings, mut rejoin) = app.with_settings(|s| (s.clone(), self.rejoin.swap(false, Ordering::SeqCst)));
         let (mut known, mut changes) = one(&mut settings, rejoin);
         if changes.total() > 0 {
+            if !changes.lost.is_empty() {
+                app.backup_now(); // the text of this PC is in there
+            }
             let done = app.change(|s| {
                 rejoin |= self.rejoin.swap(false, Ordering::SeqCst);
-                Ok(one(s, rejoin))
+                let done = one(s, rejoin);
+                // the engine gets the new hotkeys in a moment: it must know by then what to ask about
+                lock(&self.asks).extend(done.0.ask.clone());
+                Ok(done)
             });
             match done {
                 Ok(d) => (known, changes) = d,
@@ -277,19 +324,33 @@ impl Sync {
                 }
             }
         }
+        *lock(&self.asks) = known.ask.clone();
         w.known = known;
-        if let Err(e) = self.save(w) {
-            crate::log_tagged(&app.dir, "sync", &format!("sync.json: {e}"));
+        w.seen = match self.save(w) {
+            Ok(()) => Some(rev),
+            Err(e) => {
+                crate::log_tagged(&app.dir, "sync", &format!("sync.json: {e}"));
+                None // tried again: after a restart, what came from the others would look like changes made here
+            }
+        };
+        if !there {
+            view.state = State::FolderMissing;
+            view.devices = self.view().devices;
+            self.show(app, view);
+            return changes;
         }
 
-        let there = w.files.get(&own).and_then(|f| f.shared.as_ref());
+        let last = w.files.get(&own).and_then(|f| f.shared.clone());
         view.state = State::Ok;
-        if there.is_none_or(|s| s.items != w.known.items) {
-            let mine = Shared { device: w.device.clone(), name: self.pc.clone(), written: now, items: w.known.items.clone() };
+        let changed = last.as_ref().is_none_or(|s| s.items != w.known.items);
+        if changed || last.as_ref().is_some_and(|s| s.alive.max(s.written) < now - SIGN_OF_LIFE_MS) {
+            let written = last.filter(|_| !changed).map_or(now, |s| s.written);
+            let mine = Shared { device: w.device.clone(), name: self.pc.clone(), written, alive: now, items: w.known.items.clone() };
             let bytes = serde_json::to_vec_pretty(&mine.to_value()).unwrap_or_default();
             match std::fs::create_dir_all(shared_dir(&folder)).and_then(|_| atomic_write(&own, &bytes, None)) {
                 Ok(()) => {
-                    w.files.insert(own.clone(), Read { signature: signature(&own), shared: Some(mine), too_new: false });
+                    let read = Read { signature: signature(&own), bytes: bytes.len() as u64, shared: Some(Arc::new(mine)), too_new: false };
+                    w.files.insert(own.clone(), read);
                 }
                 Err(e) => {
                     if self.view().state != State::WriteFailed {
@@ -300,41 +361,54 @@ impl Sync {
             }
         }
         view.too_new = w.files.values().any(|f| f.too_new);
-        view.devices = others.iter().map(|s| (s.name.clone(), s.written)).collect();
+        view.devices = read.iter().filter(|s| s.device != w.device).map(|s| (s.name.clone(), s.written)).collect();
         view.devices.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()).then(b.1.cmp(&a.1)));
         self.show(app, view);
         changes
     }
 }
 
-/// Reads what is new in the folder. A file that is half there (the drive is still loading it) leaves the version read before.
-fn read_files(dir: &Path, files: &mut HashMap<PathBuf, Read>) {
+/// Reads what is new in the folder; true when something is. A file that is half there (the drive is still loading it)
+/// leaves the version read before.
+fn read_files(dir: &Path, files: &mut HashMap<PathBuf, Read>) -> bool {
     let found: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("json")))
-        .take(200)
+        .take(MAX_FILES)
         .collect();
+    let before = files.len();
     files.retain(|path, _| found.contains(path));
+    let mut news = files.len() != before;
     for path in found {
         let signature = signature(&path);
         if files.get(&path).is_some_and(|f| f.signature == signature) {
             continue;
         }
-        if std::fs::metadata(&path).map_or(u64::MAX, |m| m.len()) > rules::MAX_FILE_BYTES {
+        let bytes = std::fs::metadata(&path).map_or(u64::MAX, |m| m.len());
+        let others: u64 = files.iter().filter(|(p, _)| **p != path).map(|(_, f)| f.bytes).sum();
+        if bytes > rules::MAX_FILE_BYTES.min(MAX_TOTAL.saturating_sub(others)) {
             continue;
         }
-        let Ok(bytes) = read_with_retry(&path) else { continue };
+        let Ok(content) = read_with_retry(&path) else { continue };
+        news = true;
         let before = files.remove(&path).and_then(|f| f.shared);
-        let (shared, too_new) = match Shared::parse(&bytes) {
-            Ok(s) => (Some(s), false),
+        let (shared, too_new) = match Shared::parse(&content) {
+            Ok(s) => (Some(Arc::new(s)), false),
             Err(Unusable::TooNew) => (before, true),
             Err(Unusable::NotOurs) => (before, false),
         };
-        files.insert(path, Read { signature, shared, too_new });
+        files.insert(path, Read { signature, bytes, shared, too_new });
     }
+    news
+}
+
+/// "imza, adres +3"
+fn named(items: &[String]) -> String {
+    let few = items.iter().take(3).map(|t| t.chars().take(30).collect()).collect::<Vec<String>>().join(", ");
+    if items.len() > 3 { format!("{few} +{}", items.len() - 3) } else { few }
 }
 
 /// A thread of its own: a network folder that answers slowly holds up nothing else.
@@ -356,7 +430,10 @@ pub fn spawn(app: &AppHandle) -> std::io::Result<()> {
                 continue;
             }
             (rev, looked) = (now, Some(Instant::now()));
-            state.sync.round(&state);
+            let lost = state.sync.round(&state).lost;
+            if !lost.is_empty() {
+                crate::notify(&app, "info", "sync_conflict", &named(&lost), "", false);
+            }
         }
     })?;
     Ok(())
@@ -452,6 +529,91 @@ mod tests {
         assert!(!okul.sync.is_on() && f.files().len() == 1);
         assert_eq!(ev.sync.round(&ev).total(), 0);
         assert!(get(&okul, "mail1").is_some() && get(&ev, "mail1").is_some());
+    }
+
+    /// A round on both, twice.
+    fn settle(a: &AppState, b: &AppState) {
+        for pc in [a, b, a, b] {
+            pc.sync.round(pc);
+        }
+    }
+
+    #[test]
+    fn what_is_deleted_there_goes_here_and_what_loses_is_in_the_backups() {
+        let f = Folder::new("sil");
+        let (ev, okul) = (f.pc("EV"), f.pc("OKUL"));
+        set(&ev, "eski", "1", false);
+        set(&ev, "adres", "Karaman", false);
+        ev.sync.choose(&ev, &f.cloud()).unwrap();
+        okul.sync.choose(&okul, &f.cloud()).unwrap();
+        // never touched since syncing began, and deleted on the other PC
+        okul.change(|s| { s.expansions.retain(|r| r.trigger != "eski"); Ok(()) }).unwrap();
+        settle(&okul, &ev);
+        assert!(get(&ev, "eski").is_none() && get(&okul, "eski").is_none());
+        // the network drive is away: both write, the later one stays, the other text is kept
+        let away = f.0.join("baska");
+        std::fs::rename(f.cloud(), &away).unwrap();
+        set(&ev, "adres", "Ev adresi", false);
+        ev.sync.round(&ev);
+        std::thread::sleep(Duration::from_millis(5));
+        set(&okul, "adres", "Okul adresi", false);
+        okul.sync.round(&okul);
+        std::fs::rename(&away, f.cloud()).unwrap();
+        std::thread::sleep(Duration::from_millis(1100)); // backups are named by the second
+        okul.sync.round(&okul);
+        assert_eq!(ev.sync.round(&ev).lost, ["adres"]);
+        settle(&okul, &ev);
+        assert_eq!((get(&ev, "adres").as_deref(), get(&okul, "adres").as_deref()), (Some("Okul adresi"), Some("Okul adresi")));
+        assert!(ev.backups().iter().any(|(_, p)| std::fs::read_to_string(p).unwrap().contains("Ev adresi")));
+    }
+
+    #[test]
+    fn a_backup_that_comes_back_opens_no_secret_and_saves_what_was_here() {
+        let f = Folder::new("yedek");
+        let (ev, okul) = (f.pc("EV"), f.pc("OKUL"));
+        set(&ev, "iban", "TR-acik-iban", false);
+        ev.sync.choose(&ev, &f.cloud()).unwrap();
+        okul.sync.choose(&okul, &f.cloud()).unwrap();
+        ev.backup_now();
+        let old = ev.backups()[0].1.clone();
+        set(&ev, "iban", "TR-acik-iban", true);
+        set(&ev, "son", "az önce yazıldı", false);
+        settle(&ev, &okul);
+        std::thread::sleep(Duration::from_millis(1100));
+        ev.restore_backup(&old).unwrap();
+        settle(&ev, &okul);
+        assert!(ev.with_settings(|s| s.expansions[0].is_secret_slot()) && !f.text().contains("TR-acik"));
+        assert!(get(&okul, "son").is_none(), "the lists are the same on every PC");
+        assert!(ev.backups().iter().any(|(_, p)| std::fs::read_to_string(p).unwrap().contains("az önce")));
+    }
+
+    #[test]
+    fn a_program_from_another_pc_is_allowed_once() {
+        let f = Folder::new("izin");
+        let (ev, okul) = (f.pc("EV"), f.pc("OKUL"));
+        ev.change(|s| { s.hotkeys.push(HotkeyRecord::new("ctrl+alt+f7", "run_program", "calc.exe")); Ok(()) }).unwrap();
+        for pc in [&ev, &okul] {
+            pc.sync.choose(pc, &f.cloud()).unwrap();
+            pc.sync.set_hotkeys(pc, true);
+        }
+        // a settings file nobody can read takes no hotkey away anywhere
+        ev.change(|s| { s.hotkeys.clear(); Ok(()) }).unwrap();
+        ev.sync.rejoin.store(true, Ordering::SeqCst);
+        settle(&ev, &okul);
+        assert_eq!((ev.settings().hotkeys.len(), okul.settings().hotkeys.len()), (1, 1));
+        let asks = |pc: &AppState| pc.with_settings(|s| pc.sync.asks(s)).len();
+        assert_eq!((asks(&ev), asks(&okul)), (0, 1));
+        // leaving the folder or starting again does not answer the question
+        okul.sync.stop(&okul);
+        drop(okul);
+        let okul = f.pc("OKUL");
+        assert_eq!(asks(&okul), 1);
+        okul.sync.allow("ctrl+alt+f7", "baska.exe");
+        assert_eq!(asks(&okul), 1, "the question was about another program");
+        okul.sync.allow("ctrl+alt+f7", "calc.exe");
+        drop(okul);
+        let okul = f.pc("OKUL");
+        assert_eq!(asks(&okul), 0);
     }
 
     #[test]

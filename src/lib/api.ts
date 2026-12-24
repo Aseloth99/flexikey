@@ -297,7 +297,7 @@ export interface FillRequest {
 
 export type PopupRequest =
   | { kind: "fill"; req: FillRequest }
-  | { kind: "confirm"; id: number; command: string; label: string }
+  | { kind: "confirm"; id: number; command: string; label: string; fromSync: string | null }
   | { kind: "search"; target: number };
 
 export interface SearchRow {

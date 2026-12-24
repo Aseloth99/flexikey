@@ -384,6 +384,7 @@
 {#if restoring}
   <Dialog title={tr("restoreBackup")} icon="undo" onClose={() => (restoring = null)}>
     <p>{trf("restoreConfirm", { d: backupTime(restoring.at, store.lang) })}</p>
+    {#if app.sync.state !== "off"}<p class="hint tone-warn"><Icon name="warning" size={13} /> {tr("replaceSynced")}</p>{/if}
     {#snippet actions()}
       <button class="btn" onclick={() => (restoring = null)}>{tr("cancel")}</button>
       <button class="btn primary" onclick={restore}>{tr("restoreBackup")}</button>

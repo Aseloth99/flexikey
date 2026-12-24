@@ -277,7 +277,9 @@ export function createMock(search: string): Backend {
           },
         };
       case "confirm":
-        return { kind: "confirm", id: 2, command: "bilgisayari_kapat", label: lang === "tr" ? "Bilgisayarı Kapat" : "Shut Down" };
+        return { kind: "confirm", id: 2, command: "bilgisayari_kapat", label: lang === "tr" ? "Bilgisayarı Kapat" : "Shut Down", fromSync: null };
+      case "allow":
+        return { kind: "confirm", id: 3, command: "C:\\Program Files\\Muhasebe\\muhasebe.exe", label: "Ctrl + Alt + M", fromSync: "ctrl+alt+m" };
       default:
         return null;
     }

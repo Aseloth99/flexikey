@@ -230,14 +230,20 @@
         <div class="head">
           <span class="hico warn"><Icon name="warning" size={20} /></span>
           <div>
-            <h1>{trf("confirmText", { c: req.label })}</h1>
-            <p class="muted">{POWER.includes(req.command) ? tr("confirmPower") : req.command === "cop_kutusunu_bosalt" ? tr("confirmRecycle") : ""}</p>
+            {#if req.fromSync}
+              <h1>{trf("confirmSync", { c: req.label })}</h1>
+              <p class="mono what">{req.command}</p>
+              <p class="muted">{tr("confirmSyncHint")}</p>
+            {:else}
+              <h1>{trf("confirmText", { c: req.label })}</h1>
+              <p class="muted">{POWER.includes(req.command) ? tr("confirmPower") : req.command === "cop_kutusunu_bosalt" ? tr("confirmRecycle") : ""}</p>
+            {/if}
           </div>
         </div>
         <div class="actions">
           <span class="grow"></span>
           <button class="btn" bind:this={noButton} onclick={() => confirmDone(false)}>{tr("cancel")}</button>
-          <button class="btn primary danger-fill" onclick={() => confirmDone(true)}><Icon name="power" size={15} />{tr("confirmRun")}</button>
+          <button class={["btn primary", { "danger-fill": !req.fromSync }]} onclick={() => confirmDone(true)}><Icon name={req.fromSync ? "check" : "power"} size={15} />{tr(req.fromSync ? "confirmAllow" : "confirmRun")}</button>
         </div>
       </div>
     {/if}

@@ -34,6 +34,8 @@ pub struct Options {
     pub undo_backspace: bool,
     /// The UI language is English (case rules and date names default to Turkish otherwise).
     pub english: bool,
+    /// Hotkeys (their identities) from another PC that start a program: the user allows each one once.
+    pub ask_first: HashSet<String>,
 }
 
 impl Options {
@@ -46,6 +48,7 @@ impl Options {
             pause_hotkey: s.pause_hotkey(),
             undo_backspace: s.bool_of("undo_backspace"),
             english,
+            ask_first: HashSet::new(),
         }
     }
 }
@@ -119,8 +122,16 @@ pub struct FillRequest {
 #[serde(rename_all = "camelCase")]
 pub struct ConfirmRequest {
     pub id: u64,
-    /// The built-in command id ("bilgisayari_kapat"…).
+    /// The built-in command id ("bilgisayari_kapat"…), or with `from_sync` what is to be started.
     pub command: String,
+    /// The hotkey, when it came from another PC and starts a program.
+    pub from_sync: Option<String>,
+}
+
+/// What waits for the user's yes.
+enum Asked {
+    Builtin(&'static Command),
+    Start { hotkey: String, job: Job },
 }
 
 /// A message for the user (keys of the UI dictionary; the UI translates).
@@ -251,7 +262,7 @@ pub struct Core {
     seq: u64,
     next_id: u64,
     fills: HashMap<u64, PendingFill>,
-    confirms: HashMap<u64, &'static Command>,
+    confirms: HashMap<u64, Asked>,
     blocked_seen: HashSet<(String, &'static str)>,
 }
 
@@ -611,6 +622,11 @@ impl Core {
         let h = h.clone();
         out.push(Out::Event(Event::Fired { kind: ItemKind::Hotkey, id: h.identity(), action: h.action_type.clone() }));
         let value = h.action_value.clone();
+        if self.opts.ask_first.contains(&h.identity()) {
+            let job = if h.action_type == "open_url" { Job::Url(value.clone()) } else { Job::Launch(value.clone()) };
+            self.ask(Asked::Start { hotkey: h.identity(), job }, value, Some(h.identity()), &mut out);
+            return out;
+        }
         match h.action_type.as_str() {
             "text" => {
                 let dynamic = h.fills_variables();
@@ -650,13 +666,7 @@ impl Core {
                 }
             }
             "command" => match commands::find(value.trim()) {
-                Some(cmd) if commands::is_destructive(cmd.id) => {
-                    if self.confirms.is_empty() {
-                        let id = self.take_id();
-                        self.confirms.insert(id, cmd);
-                        out.push(Out::Event(Event::Confirm(ConfirmRequest { id, command: cmd.id.to_string() })));
-                    }
-                }
+                Some(cmd) if commands::is_destructive(cmd.id) => self.ask(Asked::Builtin(cmd), cmd.id.to_string(), None, &mut out),
                 Some(cmd) => out.push(Out::Job(Job::Builtin(cmd))),
                 None => out.push(Out::Job(Job::Launch(value))),
             },
@@ -691,16 +701,32 @@ impl Core {
         }
     }
 
+    /// One question at a time.
+    fn ask(&mut self, what: Asked, command: String, from_sync: Option<String>, out: &mut Vec<Out>) {
+        if self.confirms.is_empty() {
+            let id = self.take_id();
+            self.confirms.insert(id, what);
+            out.push(Out::Event(Event::Confirm(ConfirmRequest { id, command, from_sync })));
+        }
+    }
+
     pub fn confirm_done(&mut self, id: u64, yes: bool) -> Vec<Out> {
-        let Some(cmd) = self.confirms.remove(&id) else { return Vec::new() };
-        if yes {
-            vec![Out::Job(Job::Builtin(cmd))]
-        } else {
-            vec![Out::Event(Event::Notice(Notice {
+        match self.confirms.remove(&id) {
+            Some(Asked::Builtin(cmd)) if yes => vec![Out::Job(Job::Builtin(cmd))],
+            Some(Asked::Builtin(cmd)) => vec![Out::Event(Event::Notice(Notice {
                 key: "confirm_destructive_cancelled",
                 arg: cmd.id.to_string(),
                 error: false,
-            }))]
+            }))],
+            Some(Asked::Start { hotkey, job }) if yes => {
+                // yes to this program, not to another one that came while the question was open
+                let same = |h: &HotkeyRecord| h.identity() == hotkey && matches!(&job, Job::Launch(v) | Job::Url(v) if *v == h.action_value);
+                if self.hotkeys.iter().any(same) {
+                    self.opts.ask_first.remove(&hotkey);
+                }
+                vec![Out::Job(job)]
+            }
+            Some(Asked::Start { .. }) | None => Vec::new(),
         }
     }
 
@@ -950,8 +976,30 @@ mod tests {
         assert!(c.on_hotkey(2, 3.0, &e).iter().all(|o| !matches!(o, Out::Event(Event::Confirm(_)))), "one box");
         assert!(jobs(&c.confirm_done(req.id, false)).is_empty());
         assert_eq!(jobs(&c.on_hotkey(3, 4.0, &e)).len(), 1);
+        // one that came from another PC and starts a program: the first press asks, a yes counts for good
+        c.hotkeys.push(HotkeyRecord::new("ctrl+alt+r", "run_program", "calc.exe"));
+        c.opts.ask_first.insert("ctrl+alt+r".into());
+        let asked = |c: &mut Core, now: f64| {
+            let out = c.on_hotkey(4, now, &env());
+            assert!(jobs(&out).is_empty());
+            out.iter().find_map(|o| if let Out::Event(Event::Confirm(r)) = o { Some(r.clone()) } else { None }).unwrap()
+        };
+        let req = asked(&mut c, 4.1);
+        assert_eq!((req.command.as_str(), req.from_sync.as_deref()), ("calc.exe", Some("ctrl+alt+r")));
+        assert!(c.confirm_done(req.id, false).is_empty());
+        let again = asked(&mut c, 4.6);
+        c.hotkeys[3].action_value = "other.exe".into();
+        assert_eq!(jobs(&c.confirm_done(again.id, true)), [&Job::Launch("calc.exe".into())]);
+        let again = asked(&mut c, 5.05);
+        assert_eq!(again.command, "other.exe");
+        c.confirm_done(again.id, false);
+        c.hotkeys[3].action_value = "calc.exe".into();
+        let again = asked(&mut c, 5.5);
+        assert_eq!(jobs(&c.confirm_done(again.id, true)), [&Job::Launch("calc.exe".into())]);
+        assert_eq!(jobs(&c.on_hotkey(4, 5.95, &env())), [&Job::Launch("calc.exe".into())]);
+        c.hotkeys.pop();
         // pause: user hotkeys stop, the plan keeps only the pause hotkey
-        c.on_hotkey(PAUSE_ID, 5.0, &e);
+        c.on_hotkey(PAUSE_ID, 5.98, &e);
         assert!(c.paused());
         assert!(jobs(&c.on_hotkey(3, 6.0, &e)).is_empty());
         let plan = c.plan();

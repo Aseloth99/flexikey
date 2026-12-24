@@ -32,7 +32,8 @@ pub enum Request {
     Fill { req: FillRequest },
     /// "Bilgisayar kapatılsın mı?": `command` is the built-in id, `label` its name in the UI language.
     #[serde(rename_all = "camelCase")]
-    Confirm { id: u64, command: String, label: String },
+    /// `from_sync`: a hotkey (its id) of another PC that starts `command`; allowed once, it is not asked about again.
+    Confirm { id: u64, command: String, label: String, from_sync: Option<String> },
     /// Quick Search over `target` (0: there was no program window; the chosen text is copied instead).
     #[serde(rename_all = "camelCase")]
     Search { target: isize },
@@ -249,7 +250,7 @@ mod tests {
     fn one_request_at_a_time_in_order() {
         let p = Popups::new();
         assert_eq!(p.push(fill(1)), Push::Show);
-        assert_eq!(p.push(Request::Confirm { id: 2, command: "yeniden_basla".into(), label: "x".into() }), Push::Queued);
+        assert_eq!(p.push(Request::Confirm { id: 2, command: "yeniden_basla".into(), label: "x".into(), from_sync: None }), Push::Queued);
         assert_eq!(p.push(fill(3)), Push::Queued);
         // a Quick Search while a form is open is not queued (it would pop up much later, out of place)
         assert_eq!(p.push(Request::Search { target: 5 }), Push::Ignored);
@@ -274,7 +275,7 @@ mod tests {
 
     #[test]
     fn the_page_gets_a_tagged_object() {
-        let v = serde_json::to_value(Request::Confirm { id: 4, command: "oturumu_kapat".into(), label: "Oturumu Kapat".into() }).unwrap();
+        let v = serde_json::to_value(Request::Confirm { id: 4, command: "oturumu_kapat".into(), label: "Oturumu Kapat".into(), from_sync: None }).unwrap();
         assert_eq!(v["kind"], "confirm");
         assert_eq!(v["command"], "oturumu_kapat");
         let v = serde_json::to_value(fill(9)).unwrap();

@@ -671,7 +671,7 @@ pub fn import_apply(state: S, what: CategoriesInput, merge: bool) -> Result<Valu
     };
     let plan = import_export::prepare_import(&file, what.into(), &crate::appstate::CODEC).map_err(str::to_string)?;
     // the window showed every risky action and the user said yes
-    let report = state.change(|s| Ok(import_export::apply_import(s, plan, if merge { Mode::Merge } else { Mode::Replace }, true)))?;
+    let report = state.replace_all(|s| import_export::apply_import(s, plan, if merge { Mode::Merge } else { Mode::Replace }, true))?;
     Ok(json!({
         "addedHotkeys": report.added_hotkeys,
         "addedExpansions": report.added_expansions,
@@ -799,8 +799,14 @@ pub fn popup_confirm_done(app: AppHandle, state: S, window: WebviewWindow, id: u
     if window.label() != crate::popup::POPUP_LABEL {
         return;
     }
-    if !matches!(state.popups.current(), Some(crate::popup::Request::Confirm { id: i, .. }) if i == id) {
-        return;
+    let (command, from_sync) = match state.popups.current() {
+        Some(crate::popup::Request::Confirm { id: i, command, from_sync, .. }) if i == id => (command, from_sync),
+        _ => return,
+    };
+    if let Some(hotkey) = from_sync.filter(|_| yes) {
+        // a round may be going on over a slow network
+        let state = state.inner().clone();
+        std::thread::spawn(move || state.sync.allow(&hotkey, &command));
     }
     if let Some(e) = state.engine.get() {
         e.confirm_done(id, yes);

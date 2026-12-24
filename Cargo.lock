@@ -1000,7 +1000,7 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "fk-core"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "chrono",
  "serde",
@@ -1010,7 +1010,7 @@ dependencies = [
 
 [[package]]
 name = "fk-engine"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "chrono",
  "fk-core",
@@ -1021,7 +1021,7 @@ dependencies = [
 
 [[package]]
 name = "fk-win"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1044,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "flexikey"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "app-kit",
  "app-shell",

@@ -83,6 +83,8 @@ pub fn classify(action_type: &str, value: &str) -> Risk {
         "command" if find(value).is_some() => Risk::Normal,
         "command" => Risk::Custom,
         "open_file" | "run_program" => Risk::Launch,
+        // Windows opens such an address like the file itself
+        "open_url" if value.trim().to_lowercase().starts_with("file:") => Risk::Launch,
         "text" | "shortcut" | "open_url" => Risk::Normal,
         _ => Risk::Invalid,
     }
@@ -169,6 +171,7 @@ mod tests {
         assert_eq!(classify("command", "del /q x"), Risk::Custom);
         assert_eq!(classify("run_program", "x.exe"), Risk::Launch);
         assert_eq!(classify("teleport", "x"), Risk::Invalid);
+        assert_eq!((classify("open_url", " File:///C:/x.exe"), classify("open_url", "macik.com.tr")), (Risk::Launch, Risk::Normal));
         let (risk, line) = describe("ctrl+q", "command", "bilgisayari_kapat", "Sistem Komutu", "tr");
         assert_eq!(risk, Risk::Destructive);
         assert_eq!(line, "ctrl+q  →  Sistem Komutu: Bilgisayarı Kapat");

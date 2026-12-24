@@ -34,8 +34,11 @@ impl fk_engine::Host for Bridge {
             Event::FillIn(req) => popup::request(app, Request::Fill { req }),
             Event::Confirm(c) => {
                 let lang = if crate::lang::turkish() { "tr" } else { "en" };
-                let label = fk_core::commands::label(&c.command, lang);
-                popup::request(app, Request::Confirm { id: c.id, command: c.command, label });
+                let label = match &c.from_sync {
+                    Some(hotkey) => fk_core::shortcut::display(hotkey),
+                    None => fk_core::commands::label(&c.command, lang),
+                };
+                popup::request(app, Request::Confirm { id: c.id, command: c.command, label, from_sync: c.from_sync });
             }
             Event::OpenSearch { target } => popup::request(app, Request::Search { target }),
             Event::Paused(_) | Event::Registered(_) => {

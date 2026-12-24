@@ -71,6 +71,7 @@
       <b>{tr("importModeReplace")}</b><small>{tr("importModeReplaceHint")}</small>
     </button>
   </div>
+  {#if !merge && store.app?.sync.state !== "off"}<p class="hint tone-warn"><Icon name="warning" size={13} /> {tr("replaceSynced")}</p>{/if}
   {#snippet actions()}
     <button class="btn" onclick={onClose}>{tr("cancel")}</button>
     <button class="btn primary" disabled={!any || busy} onclick={apply}>{tr("importApply")}</button>
