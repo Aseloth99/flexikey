@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * The desktop notice (src-tauri/src/toast.rs): a small card at the bottom right for what happened while the window
+   * The desktop notice (app-shell's toast.rs): a small card at the bottom right for what happened while the window
    * is not on screen ("Komut çalıştırıldı", "Program bulunamadı", an update that came in). It never takes the focus;
    * it goes by itself after its time, but not while the pointer is on it. Its button opens the update or the window.
    */

@@ -329,10 +329,6 @@ pub fn name_for_vk(vk: u16) -> Option<String> {
     Some(name.to_string())
 }
 
-pub fn is_modifier_vk(vk: u16) -> bool {
-    matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0..=0xA5)
-}
-
 /// The Quick Search shortcut: "" (off) or ≤ 64 chars, one main key and at least one modifier.
 pub fn valid_search_hotkey(text: &str) -> bool {
     if text.is_empty() {

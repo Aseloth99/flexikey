@@ -48,6 +48,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
+name = "app-kit"
+version = "1.0.0"
+dependencies = [
+ "ring",
+ "serde",
+ "serde_json",
+ "ureq",
+ "url",
+ "webview2-com",
+ "windows",
+]
+
+[[package]]
+name = "app-shell"
+version = "1.0.0"
+dependencies = [
+ "app-kit",
+ "serde",
+ "serde_json",
+ "tauri",
+ "webview2-com",
+ "windows",
+]
+
+[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -975,7 +1000,7 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "fk-core"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "chrono",
  "serde",
@@ -985,7 +1010,7 @@ dependencies = [
 
 [[package]]
 name = "fk-engine"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "chrono",
  "fk-core",
@@ -996,7 +1021,7 @@ dependencies = [
 
 [[package]]
 name = "fk-win"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1019,20 +1044,19 @@ dependencies = [
 
 [[package]]
 name = "flexikey"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
+ "app-kit",
+ "app-shell",
  "chrono",
  "fk-core",
  "fk-engine",
  "fk-win",
- "ring",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
- "ureq",
- "url",
  "webview2-com",
  "windows",
 ]

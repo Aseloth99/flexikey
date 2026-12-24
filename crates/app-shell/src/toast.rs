@@ -1,9 +1,7 @@
-//! FlexiKey's desktop notice: a small card at the bottom right, above the taskbar, for what happened while the window
-//! is not on screen ("Komut çalıştırıldı", "Program bulunamadı", an update that came in...). A web view window of its
-//! own (`toast`, `src/routes/toast/+page.svelte`, the app's own look, theme and design), made only when there is
-//! something to say and destroyed when it goes (its timer, its X, or its button), so it costs nothing in between. It
-//! never takes the focus. While the main window is open, the window's own in-app toast shows the message instead
-//! (lib.rs `notify`).
+//! The desktop notice: a card at the bottom right, above the taskbar, for what happens while the main window is not on
+//! screen. A web view window of its own (`toast`, src/routes/toast/+page.svelte, the app's own look), made only when
+//! there is something to say and destroyed when it goes, so it costs nothing in between. It never takes the focus.
+//! While the main window is open, that one shows the same things instead (the app's `notify`).
 //!
 //! The same message within a few seconds is not shown twice (1.x's rule).
 use std::sync::Mutex;
@@ -11,12 +9,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Runtime};
 
 /// The window (tauri.conf.json, `"create": false`).
 pub const TOAST_LABEL: &str = "toast";
-/// A new message while the notice is still open (payload: the `Toast`).
-pub const TOAST_EVENT: &str = "fk://toast";
 /// Logical size, the transparent frame for the shadow included. Same numbers as the page's.
 const TOAST_W: f64 = 384.0;
 const TOAST_H: f64 = 120.0;
@@ -37,6 +33,8 @@ pub struct Toast {
     pub key: String,
     pub arg: String,
     pub action: &'static str,
+    /// What "folder" shows in Explorer ("" = the download folder).
+    pub path: String,
     pub ms: u32,
 }
 
@@ -78,7 +76,7 @@ impl Toasts {
         }
         *last = Some((same, now));
         let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
-        Some(Toast { seq, kind, key: key.into(), arg: arg.into(), action, ms: duration_ms(kind, action) })
+        Some(Toast { seq, kind, key: key.into(), arg: arg.into(), action, path: String::new(), ms: duration_ms(kind, action) })
     }
 
     /// What the notice window shows (it asks when it loads).
@@ -86,16 +84,19 @@ impl Toasts {
         self.current.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    fn set(&self, t: Option<Toast>) {
+    pub fn clear(&self) {
+        self.set(None);
+    }
+
+    pub fn set(&self, t: Option<Toast>) {
         *self.current.lock().unwrap_or_else(|e| e.into_inner()) = t;
     }
 }
 
-/// Shows `toast` in the notice window (makes the window, or tells the open one).
-pub fn show(app: &AppHandle, toasts: &Toasts, toast: Toast) {
-    toasts.set(Some(toast.clone()));
+/// Makes the notice window, or tells the open one what to show now (it hears `toast`; a new one asks when it loads).
+pub fn show<R: Runtime>(app: &AppHandle<R>, view: &serde_json::Value) {
     if let Some(w) = app.get_webview_window(TOAST_LABEL) {
-        let _ = app.emit_to(TOAST_LABEL, TOAST_EVENT, &toast);
+        let _ = app.emit_to(TOAST_LABEL, &app_kit::app().event("toast"), view);
         show_quietly(&w);
         return;
     }
@@ -106,23 +107,37 @@ pub fn show(app: &AppHandle, toasts: &Toasts, toast: Toast) {
     // waits for it, and the app stands still. So another thread asks, and the loop makes it when it is free.
     std::thread::spawn(move || {
         let _ = app1.run_on_main_thread(move || {
-            let Ok(w) = tauri::WebviewWindowBuilder::from_config(&app2, &cfg).and_then(|b| b.build()) else { return };
-            if let Some(mon) = app2.primary_monitor().ok().flatten() {
-                let scale = mon.scale_factor();
-                let wa = mon.work_area();
-                let (w_px, h_px) = ((TOAST_W * scale).round(), (TOAST_H * scale).round());
-                let x = wa.position.x as f64 + wa.size.width as f64 - w_px - TOAST_GAP * scale;
-                let y = wa.position.y as f64 + wa.size.height as f64 - h_px - TOAST_GAP * scale;
-                let _ = w.set_size(PhysicalSize::new(w_px as u32, h_px as u32));
-                let _ = w.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+            if app2.get_webview_window(TOAST_LABEL).is_some() {
+                return;
             }
+            let Ok(w) = tauri::WebviewWindowBuilder::from_config(&app2, &cfg).and_then(|b| b.build()) else { return };
+            place(&w, TOAST_H);
             show_quietly(&w);
         });
     });
 }
 
+/// Bottom right of the main screen's work area, `height` logical px high (never higher than the screen).
+fn place<R: Runtime>(w: &tauri::WebviewWindow<R>, height: f64) {
+    let Some(mon) = w.app_handle().primary_monitor().ok().flatten() else { return };
+    let scale = mon.scale_factor();
+    let wa = mon.work_area();
+    let (w_px, h_px) = ((TOAST_W * scale).round(), (height * scale).round().min(wa.size.height as f64));
+    let x = wa.position.x as f64 + wa.size.width as f64 - w_px - TOAST_GAP * scale;
+    let y = wa.position.y as f64 + wa.size.height as f64 - h_px - TOAST_GAP * scale;
+    let _ = w.set_size(PhysicalSize::new(w_px as u32, h_px as u32));
+    let _ = w.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+}
+
+/// The page measured its cards (logical px, the shadow frame included): the window grows upwards.
+pub fn set_height<R: Runtime>(app: &AppHandle<R>, height: u32) {
+    if let Some(w) = app.get_webview_window(TOAST_LABEL) {
+        place(&w, f64::from(height.clamp(60, 1200)));
+    }
+}
+
 /// Shown without taking the focus from what the user is doing (SW_SHOWNOACTIVATE; `show()` would activate it).
-fn show_quietly(w: &tauri::WebviewWindow) {
+fn show_quietly<R: Runtime>(w: &tauri::WebviewWindow<R>) {
     use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
     match w.hwnd() {
         // SAFETY: the window's own handle.
@@ -135,9 +150,8 @@ fn show_quietly(w: &tauri::WebviewWindow) {
     }
 }
 
-/// The notice goes (its timer ran out, its X, or its button): the window and its web view are destroyed.
-pub fn hide(app: &AppHandle, toasts: &Toasts) {
-    toasts.set(None);
+/// Nothing left to say: the window and its web view are destroyed.
+pub fn hide<R: Runtime>(app: &AppHandle<R>) {
     if let Some(w) = app.get_webview_window(TOAST_LABEL) {
         let _ = w.destroy();
     }
@@ -151,7 +165,9 @@ mod tests {
     #[test]
     fn the_window_is_never_made_inside_an_event_of_the_loop() {
         let src = include_str!("toast.rs");
-        let show = &src[src.find("pub fn show(").expect("show")..];
+        // (only the function itself: this test's own words must not answer for it)
+        let show = &src[src.find("\npub fn show<R: Runtime>(").expect("show")..];
+        let show = &show[..show.find("\n}\n").expect("its end")];
         assert!(show.find("thread::spawn").expect("a thread asks") < show.find("run_on_main_thread").expect("the loop makes it"));
     }
 
@@ -159,9 +175,9 @@ mod tests {
     fn the_same_message_is_not_shown_twice_in_a_row() {
         let t = Toasts::new();
         let now = Instant::now();
-        let a = t.make("info", "notif_executed", "cop_kutusunu_bosalt", "", now).unwrap();
+        let a = t.make("info", "received", "rapor.pdf", "", now).unwrap();
         assert_eq!((a.seq, a.ms), (1, 3000));
-        assert!(t.make("info", "notif_executed", "cop_kutusunu_bosalt", "", now + Duration::from_secs(1)).is_none());
+        assert!(t.make("info", "received", "rapor.pdf", "", now + Duration::from_secs(1)).is_none());
         // another text, or the same one a while later, is shown
         assert_eq!(t.make("error", "launch_not_found", "x.exe", "", now + Duration::from_secs(1)).unwrap().seq, 2);
         assert!(t.make("error", "launch_not_found", "x.exe", "", now + Duration::from_secs(6)).is_some());

@@ -72,10 +72,6 @@ pub fn exe_name(path: &str) -> String {
     path.replace('/', "\\").rsplit('\\').next().unwrap_or("").trim().to_lowercase()
 }
 
-pub fn window_exe(w: Window) -> String {
-    exe_name(&process_path(pid_of(w)))
-}
-
 pub fn title_of(w: Window) -> String {
     // SAFETY: the buffer outlives the call.
     unsafe {

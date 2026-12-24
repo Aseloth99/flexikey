@@ -221,7 +221,7 @@
     0 1px 3px rgba(0, 0, 0, 0.35),
     0 0 8px color-mix(in srgb, var(--accent) 50%, transparent);
 }
-/* a picked card (Ctrl / Shift + click): tinted with the accent */
+/* a picked card: tinted with the accent */
 :root[data-style="glass"] .card.picked {
   box-shadow:
     var(--g-edge),
@@ -275,14 +275,6 @@
 }
 :root[data-style="glass"] .backdrop {
   background: var(--g-dim);
-}
-
-/* ------------------------------------------------------------------ the popup (routes/popup): its own transparent window
- * The card paints the scene itself (nothing of the page is behind it) and keeps a drop shadow inside the frame. */
-:root[data-style="glass"] .shell.popup {
-  box-shadow:
-    var(--g-shell-edge),
-    0 8px 22px rgba(0, 0, 0, 0.3);
 }
 
 /* ------------------------------------------------------------------ tray menu (routes/menu): its own window

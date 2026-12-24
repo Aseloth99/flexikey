@@ -86,9 +86,6 @@
   export function plain(): string {
     return mode === "rich" ? (rich?.innerText ?? "") : text;
   }
-  export function snapshot(): string {
-    return JSON.stringify([mode, fillVars, mode === "rich" ? (rich?.innerHTML ?? "") : text]);
-  }
 
   // the variables line, a moment after typing stops
   let timer: ReturnType<typeof setTimeout> | null = null;

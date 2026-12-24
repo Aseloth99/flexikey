@@ -9,7 +9,6 @@ use serde_json::{Map, Value, json};
 use crate::records::{ExpansionRecord, HotkeyRecord, SECRET_PREFIX, SecretState, split_expansions, split_hotkeys};
 use crate::shortcut::valid_search_hotkey;
 
-pub const SUGGESTED_SEARCH_HOTKEY: &str = "ctrl+shift+space";
 pub const MAX_EXCLUDED_APPS: usize = 200;
 pub const ACCENTS: [&str; 10] = ["cyan", "blue", "teal", "indigo", "violet", "rose", "orange", "red", "green", "yellow"];
 

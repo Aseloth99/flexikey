@@ -14,7 +14,7 @@ use fk_core::shortcut;
 use fk_core::usage::Kind;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, State, WebviewWindow};
 
 use crate::appstate::AppState;
 use crate::{autostart, dialogs, lang};
@@ -157,12 +157,7 @@ pub fn build_expansion(input: &ExpansionInput, s: &Settings, original: Option<&s
 
 #[tauri::command(async)]
 pub fn get_state(state: S) -> Value {
-    state.view(autostart_on(&state))
-}
-
-fn autostart_on(state: &AppState) -> bool {
-    let _ = state;
-    autostart::RegistryAutostart { identifier: crate::IDENTIFIER.into() }.is_enabled()
+    state.view(autostart::is_enabled())
 }
 
 /// What the load found (shown once in the window).
@@ -207,20 +202,17 @@ pub fn set_setting(app: AppHandle, state: S, key: String, value: Value) -> Resul
         Ok(())
     })?;
     // "Simge Durumunda Başlat" is part of the Run value: rewrite it while Start at Login is on
-    if key == "start_minimized" {
-        let a = autostart::RegistryAutostart { identifier: crate::IDENTIFIER.into() };
-        if a.is_enabled() {
-            let _ = a.set_enabled(true, v.as_bool().unwrap_or(true));
-        }
+    if key == "start_minimized" && autostart::is_enabled() {
+        let _ = autostart::set_enabled(true, v.as_bool().unwrap_or(true));
     }
-    crate::tray::update(&app);
-    Ok(state.view(autostart_on(&state)))
+    app_shell::tray::update(&app);
+    Ok(state.view(autostart::is_enabled()))
 }
 
 #[tauri::command(async)]
 pub fn set_autostart(state: S, enabled: bool) -> Result<bool, String> {
     let minimized = state.with_settings(|s| s.bool_of("start_minimized"));
-    autostart::RegistryAutostart { identifier: crate::IDENTIFIER.into() }.set_enabled(enabled, minimized)
+    autostart::set_enabled(enabled, minimized)
 }
 
 // ------------------------------------------------------------------ items
@@ -555,11 +547,10 @@ pub fn export_settings(window: WebviewWindow, state: S, what: CategoriesInput, i
     let name = import_export::export_filename(if tr { "tr" } else { "en" }, &now);
     let Some(path) = dialogs::save(
         if tr { "Ayarları Dışa Aktar" } else { "Export Settings" },
-        &[(if tr { "JSON dosyaları" } else { "JSON files" }, "*.json")],
-        owner(&window),
-        dialogs::documents_dir().as_deref(),
         &name,
-        "json",
+        &[(if tr { "JSON dosyaları" } else { "JSON files" }, "*.json")],
+        dialogs::documents_dir().as_deref(),
+        owner(&window),
     ) else {
         return Ok(None);
     };
@@ -837,38 +828,34 @@ pub fn search_pick(app: AppHandle, state: S, window: WebviewWindow, trigger: Str
     }
 }
 
-// ------------------------------------------------------------------ the notice window (toast.rs)
+// ------------------------------------------------------------------ the notice window (app_shell::toast)
 
 #[tauri::command]
-pub fn toast_state(state: S) -> Option<crate::toast::Toast> {
+pub fn toast_state(state: S) -> Option<app_shell::toast::Toast> {
     state.toasts.current()
 }
 
 #[tauri::command]
 pub fn toast_hide(app: AppHandle, state: S, window: WebviewWindow) {
-    if window.label() == crate::toast::TOAST_LABEL {
-        crate::toast::hide(&app, &state.toasts);
+    if window.label() == app_shell::toast::TOAST_LABEL {
+        state.toasts.clear();
+        app_shell::toast::hide(&app);
     }
 }
 
 /// The notice's button: "update" opens the update, "show" the window.
 #[tauri::command]
 pub fn toast_action(app: AppHandle, state: S, window: WebviewWindow, action: String) {
-    if window.label() != crate::toast::TOAST_LABEL {
+    if window.label() != app_shell::toast::TOAST_LABEL {
         return;
     }
-    crate::toast::hide(&app, &state.toasts);
+    state.toasts.clear();
+    app_shell::toast::hide(&app);
     match action.as_str() {
         "update" => crate::open_update(&app),
         "show" => crate::show_window(&app),
         _ => {}
     }
-}
-
-/// Is a window of the app (not the popup's or a toast's) the one with the focus? (Used by tests of the page.)
-#[allow(dead_code)]
-pub fn is_main(app: &AppHandle) -> bool {
-    app.get_webview_window("main").is_some()
 }
 
 #[cfg(test)]

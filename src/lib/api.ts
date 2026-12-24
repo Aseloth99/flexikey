@@ -329,7 +329,7 @@ export interface UpdateOffer {
 
 export type UpdatePhaseState = "idle" | "downloading" | "ready" | "installing" | "failed";
 
-/** Everything about updates (src-tauri/src/updatestate.rs `UpdateStatus`, the family's shape). */
+/** Everything about updates (app-kit's updatestate.rs `UpdateStatus`, the family's shape). */
 export interface UpdateStatus {
   current: string;
   offer: UpdateOffer | null;

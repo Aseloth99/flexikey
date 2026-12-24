@@ -50,10 +50,6 @@ pub fn find(id: &str) -> Option<&'static Command> {
     all().find(|c| c.id == id)
 }
 
-pub fn group_of(id: &str) -> Option<&'static Group> {
-    GROUPS.iter().find(|g| g.commands.iter().any(|c| c.id == id))
-}
-
 pub fn is_destructive(id: &str) -> bool {
     DESTRUCTIVE.contains(&id)
 }
@@ -133,14 +129,6 @@ pub fn describe(shortcut: &str, action_type: &str, value: &str, type_label: &str
     };
     let shortcut = if shortcut.is_empty() { "?" } else { shortcut };
     (risk, format!("{shortcut}  →  {type_label}: {shown}"))
-}
-
-pub fn risk_mark(risk: Risk) -> &'static str {
-    match risk {
-        Risk::Destructive | Risk::Launch | Risk::Custom => "⚠ ",
-        Risk::Invalid => "✖ ",
-        Risk::Normal => "• ",
-    }
 }
 
 #[cfg(test)]

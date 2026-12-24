@@ -9,7 +9,6 @@ use crate::config::{SecretCodec, Settings, normalize_excluded_apps};
 use crate::records::{ExpansionRecord, HotkeyRecord, SECRET_PREFIX, split_expansions, split_hotkeys};
 use crate::shortcut::valid_search_hotkey;
 
-pub const SECRET_FROM_OTHER_ACCOUNT: &str = "secret_from_another_account";
 /// Largest file the import reads.
 pub const MAX_IMPORT_BYTES: u64 = 20 * 1024 * 1024;
 

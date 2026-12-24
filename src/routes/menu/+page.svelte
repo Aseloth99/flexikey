@@ -11,10 +11,10 @@
 
   /**
    * The tray icon's right-click menu. Windows' own menu can't follow the app's look, so Rust shows this small
-   * transparent window at the pointer instead (`show_menu` in src-tauri/src/tray.rs). The window is made once and kept
-   * hidden; every showing brings the state of that moment (paused, offer, shortcuts, theme, design, colour, language).
+   * transparent window at the pointer instead (`show_menu` in app-shell's tray.rs). The window is made once and kept
+   * hidden; every showing brings the state of that moment (offer, theme, design, colour, language and the app's own).
    */
-  const PAD = 12; // transparent frame around the card (room for its shadow); same number as MENU_PAD in tray.rs
+  const PAD = 12; // transparent frame around the card (room for its shadow); same number as MENU_PAD in app-shell's tray.rs
 
   type Item = Extract<MenuRow, { kind: "item" }>;
 

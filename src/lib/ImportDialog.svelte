@@ -41,7 +41,7 @@
   }
 </script>
 
-<Dialog title={tr("importDialogTitle")} icon="download" wide {onClose}>
+<Dialog title={tr("importDialogTitle")} icon="download" size="wide" {onClose}>
   <div class="file well">
     <Icon name="file" size={18} />
     <div>

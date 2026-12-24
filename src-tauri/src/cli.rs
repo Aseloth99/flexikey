@@ -195,7 +195,7 @@ fn with_cleaned(mut f: Fields, invalid: usize) -> Fields {
 }
 
 fn app_running() -> bool {
-    crate::tektik::win::instance_running()
+    crate::tektik::win::instance_running(crate::IDENTIFIER)
 }
 
 // ------------------------------------------------------------------ items
@@ -709,7 +709,7 @@ mod tests {
         let first = body.lines().skip(2).map(str::trim).find(|l| !l.is_empty() && !l.starts_with("//")).unwrap();
         assert_eq!(first, "if let Some(code) = cli::from_env() {");
         let at = body.find("cli::from_env()").unwrap();
-        for later in ["tektik::handle()", "STARTED.get_or_init", "tauri::Builder"] {
+        for later in ["tektik::handle()", "start::begin()", "tauri::Builder"] {
             assert!(at < body.find(later).unwrap(), "{later}");
         }
     }

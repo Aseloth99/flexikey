@@ -9,7 +9,7 @@ use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::popup::{self, Request};
-use crate::{AppState, tray};
+use crate::AppState;
 
 /// An item fired (payload `{kind, id}`): its card "presses" in the window.
 pub const FIRED_EVENT: &str = "fk://fired";
@@ -40,7 +40,7 @@ impl fk_engine::Host for Bridge {
             Event::OpenSearch { target } => popup::request(app, Request::Search { target }),
             Event::Paused(_) | Event::Registered(_) => {
                 state.bump();
-                tray::update(app);
+                app_shell::tray::update(app);
             }
             Event::Blocked { exe, reason } => crate::log_tagged(&state.dir, "engine", &format!("not expanded in {exe}: {reason}")),
             Event::Notice(n) => {

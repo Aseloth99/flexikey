@@ -15,8 +15,8 @@ use fk_win::settings_io::{self, Store, Unavailable, Warning};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::updatestate::UpdateState;
-use crate::{popup, toast, tray};
+use app_shell::update::Updates;
+use crate::{popup, tray};
 
 /// Seals and opens secret values (DPAPI, the current Windows account).
 pub static CODEC: Dpapi = Dpapi;
@@ -46,22 +46,14 @@ pub struct AppState {
     pub engine: OnceLock<Engine>,
     usage: Mutex<Usage>,
     usage_dirty: AtomicBool,
-    /// The window was closed to the tray once in this run (the hint is shown only the first time).
-    pub tray_hint_shown: AtomicBool,
     /// The external change last seen as corrupt (warned once per state).
     external_bad: Mutex<Option<Unavailable>>,
-    /// The update on offer and what is happening to it (updatestate.rs).
-    pub update: UpdateState,
-    /// Where the version the user said "Later" to is remembered.
-    pub declined_file: PathBuf,
-    /// Started by an update (`--updated <old version>`): the version it came from, "" otherwise.
-    pub updated_from: String,
+    /// The update on offer and what is happening to it.
+    pub update: Updates,
     /// The app folder (`%APPDATA%\FlexiKey`): settings, usage, the log, the update check's time stamp.
     pub dir: PathBuf,
-    /// The tray's right-click menu window (tray.rs).
-    pub menu: tray::MenuShared,
-    /// The desktop notices (toast.rs).
-    pub toasts: toast::Toasts,
+    /// The desktop notices (app_shell::toast).
+    pub toasts: app_shell::toast::Toasts,
     /// Quick Search, fill-in forms and confirmations (popup.rs).
     pub popups: popup::Popups,
 }
@@ -87,7 +79,7 @@ pub fn warning_view(w: &Warning) -> WarningView {
 
 impl AppState {
     /// Loads the settings (never fails: a broken file is set aside and the backup or the defaults are used).
-    pub fn load(dir: PathBuf, update: UpdateState, declined_file: PathBuf, updated_from: String) -> AppState {
+    pub fn load(dir: PathBuf, update: Updates) -> AppState {
         let path = settings_io::config_path();
         let first_run = !path.exists();
         let mut store = Store::new(path, &CODEC);
@@ -105,14 +97,10 @@ impl AppState {
             engine: OnceLock::new(),
             usage: Mutex::new(usage),
             usage_dirty: AtomicBool::new(false),
-            tray_hint_shown: AtomicBool::new(false),
             external_bad: Mutex::new(None),
             update,
-            declined_file,
-            updated_from,
             dir,
-            menu: tray::MenuShared::new(),
-            toasts: toast::Toasts::new(),
+            toasts: app_shell::toast::Toasts::new(),
             popups: popup::Popups::new(),
         }
     }

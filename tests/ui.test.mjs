@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
-import { lib, read } from "./load.mjs";
+import { lib, read, sentEvents, shared } from "./load.mjs";
 
 const { dict, isKey, fill, t } = await lib("i18n");
 const backend = await lib("backend");
@@ -27,9 +27,9 @@ test("the page offers exactly the commands lib.rs registers", () => {
 });
 
 test("the events the page listens to are the ones Rust sends", () => {
-  const all = rust.map(([, s]) => s).join("\n");
+  const sent = sentEvents("fk");
   for (const name of ["STATE_EVENT", "UPDATE_EVENT", "OPEN_UPDATE_EVENT", "OPEN_SETTINGS_EVENT", "NOTIFY_EVENT", "FIRED_EVENT", "CAPTURE_EVENT", "POPUP_EVENT", "TOAST_EVENT"]) {
-    assert.ok(all.includes(`"${backend[name]}"`), `${name} = ${backend[name]} is sent by Rust`);
+    assert.ok(sent.has(backend[name]), `${name} = ${backend[name]} is sent by Rust`);
   }
 });
 
@@ -177,8 +177,8 @@ test("the popup answers every request kind and cancels with Esc like popup.rs cl
   assert.match(read("src/lib/api.ts"), /fromSearch: boolean;\s*fromHotkey: boolean;/);
 });
 
-test("the desktop notice: the page's size is the one toast.rs places", () => {
-  const rs = read("src-tauri/src/toast.rs");
+test("the desktop notice: the page's size is the one app-shell's toast.rs places", () => {
+  const rs = shared("app-shell/src/toast.rs");
   const conf = JSON.parse(read("src-tauri/tauri.conf.json")).app.windows.find((w) => w.label === "toast");
   assert.match(rs, new RegExp(`const TOAST_W: f64 = ${conf.width}\\.0;`));
   assert.match(rs, new RegExp(`const TOAST_H: f64 = ${conf.height}\\.0;`));

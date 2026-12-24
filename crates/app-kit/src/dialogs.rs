@@ -1,5 +1,4 @@
-//! Windows' own Open and Save As dialogs: the export file, the file to import, and the program or file a hotkey
-//! opens. Each runs on a thread of its own (the dialog wants a single-threaded apartment) and belongs to the window
+//! Windows' own Open and Save As dialogs. Each runs on a thread of its own (the dialog wants a single-threaded apartment) and belongs to the window
 //! that asked (`owner`), so it opens over it and keeps it modal. None = the user cancelled.
 use std::path::{Path, PathBuf};
 
@@ -10,7 +9,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog,
+    FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog,
     IFileDialog, IFileOpenDialog, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
 };
 use windows::core::{HSTRING, Interface, PCWSTR};
@@ -20,7 +19,7 @@ pub type Filters<'a> = &'a [(&'a str, &'a str)];
 
 fn on_sta_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     std::thread::Builder::new()
-        .name("FlexiKey-dialog".into())
+        .name("dialog".into())
         .spawn(move || {
             // SAFETY: COM for this thread only, undone below.
             let inited = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.is_ok();
@@ -84,24 +83,47 @@ pub fn open(title: &str, filters: Filters, owner: isize, folder: bool) -> Option
     .flatten()
 }
 
-/// Where to save: starts in `folder` with `name`; Windows asks before it replaces a file.
-pub fn save(title: &str, filters: Filters, owner: isize, folder: Option<&Path>, name: &str, extension: &str) -> Option<PathBuf> {
-    let (title, filters, name, extension) = (title.to_string(), wide_filters(filters), name.to_string(), extension.to_string());
-    let folder = folder.map(Path::to_path_buf);
+/// Several files, or several folders with `folder`. Empty = cancelled.
+pub fn open_many(title: &str, filters: Filters, owner: isize, folder: bool) -> Vec<PathBuf> {
+    let (title, filters) = (title.to_string(), wide_filters(filters));
+    on_sta_thread(move || unsafe {
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let mut opts = dlg.GetOptions().ok()? | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_ALLOWMULTISELECT;
+        if folder {
+            opts |= FOS_PICKFOLDERS;
+        }
+        dlg.SetOptions(opts).ok()?;
+        prepare(&dlg.cast().ok()?, &title, if folder { &[] } else { &filters }, None).ok()?;
+        dlg.Show((owner != 0).then_some(HWND(owner as *mut _))).ok()?;
+        let items = dlg.GetResults().ok()?;
+        let count = items.GetCount().ok()?;
+        Some((0..count).filter_map(|i| item_path(&items.GetItemAt(i).ok()?)).collect())
+    })
+    .flatten()
+    .unwrap_or_default()
+}
+
+/// Where a new file goes: starts in `start` with `name`. The chosen filter's ending is added when none was typed; Windows asks before a file is written over.
+pub fn save(title: &str, name: &str, filters: Filters, start: Option<&Path>, owner: isize) -> Option<PathBuf> {
+    let (title, name, start) = (title.to_string(), name.to_string(), start.map(Path::to_path_buf));
+    let ends: Vec<String> = filters.iter().map(|(_, p)| p.trim_start_matches("*.").to_string()).collect();
+    let filters = wide_filters(filters);
     on_sta_thread(move || unsafe {
         let dlg: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let opts = dlg.GetOptions().ok()? | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_OVERWRITEPROMPT;
-        dlg.SetOptions(opts).ok()?;
-        prepare(&dlg.cast().ok()?, &title, &filters, folder.as_deref()).ok()?;
-        dlg.SetFileName(&HSTRING::from(name)).ok()?;
-        dlg.SetDefaultExtension(&HSTRING::from(extension)).ok()?;
+        dlg.SetOptions(dlg.GetOptions().ok()? | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_OVERWRITEPROMPT).ok()?;
+        prepare(&dlg.cast().ok()?, &title, &filters, start.as_deref()).ok()?;
+        if let Some(e) = ends.first() {
+            // (with this the dialog follows the chosen filter)
+            dlg.SetDefaultExtension(&HSTRING::from(e.as_str())).ok()?;
+        }
+        dlg.SetFileName(&HSTRING::from(name.as_str())).ok()?;
         dlg.Show((owner != 0).then_some(HWND(owner as *mut _))).ok()?;
         item_path(&dlg.GetResult().ok()?)
     })
     .flatten()
 }
 
-/// The user's Documents folder (where the export dialog starts).
+/// The user's Documents folder (where a Save As dialog may start).
 pub fn documents_dir() -> Option<PathBuf> {
     use windows::Win32::UI::Shell::{FOLDERID_Documents, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
     // SAFETY: plain query; the string is freed after copying.

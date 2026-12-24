@@ -295,13 +295,6 @@ pub fn register_format(name: &str) -> u32 {
     format_id(name)
 }
 
-/// Only text formats (what the tests may safely replace and put back).
-pub fn only_text(snap: &Snapshot) -> bool {
-    let text = [CF_UNICODETEXT, html_format(), rtf_format()];
-    let private: Vec<u32> = PRIVACY_FORMATS.iter().map(|n| format_id(n)).collect();
-    !snap.lossy && snap.data.iter().all(|(f, _)| text.contains(f) || private.contains(f))
-}
-
 // The clipboard itself is tested on a private window station, never on the user's clipboard (a test that
 // stops half-way cannot put the user's copy back; over a remote desktop the clipboard redirection took the
 // test's text away mid-test): `cargo run -p fk-win --example clip_isolated`.

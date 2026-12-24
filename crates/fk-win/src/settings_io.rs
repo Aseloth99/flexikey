@@ -493,10 +493,6 @@ impl<'a> Store<'a> {
         }
         Some(result)
     }
-
-    pub fn mark_current(&mut self) {
-        self.known = Some(signature(&self.path));
-    }
 }
 
 #[cfg(test)]
