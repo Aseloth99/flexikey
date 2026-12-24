@@ -162,6 +162,8 @@ impl AppState {
     /// Changes the settings: `f` edits a copy, which is saved; only a save that worked replaces what the app uses.
     /// The engine, the language and the window follow. Returns `f`'s value.
     pub fn change<R>(&self, f: impl FnOnce(&mut Settings) -> Result<R, String>) -> Result<R, String> {
+        // the command line may have written a moment ago (the watcher looks once a second): its change stays
+        let _ = self.reload_external();
         let mut guard = lock(&self.settings);
         let mut next = guard.clone();
         let out = f(&mut next)?;

@@ -164,6 +164,9 @@
   background: var(--g-scene);
   box-shadow: var(--g-shell-edge);
 }
+:root[data-style="glass"] .shell.main-window {
+  box-shadow: var(--g-shell-edge), var(--win-shadow);
+}
 /* the cards of every page (status, link, lists, settings, the welcome cards): no backdrop-filter, they scroll with
    the page (see the top of this file). A dialog is a card too, but a floating one (below). */
 :root[data-style="glass"] .shell .card:not(.dialog) {

@@ -1259,7 +1259,7 @@ mod tests {
         for later in [
             "STARTED.get_or_init",
             "wait_for_previous_instance()",
-            "updater::startup_guard()",
+            "updater::startup_guard(",
             "tauri::generate_context!()",
             "tauri_plugin_single_instance::init",
         ] {

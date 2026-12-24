@@ -8,12 +8,15 @@ export const tipState = $state({ text: "", x: 0, y: 0, below: true, show: false 
 
 let timer: ReturnType<typeof setTimeout> | null = null;
 
+/** Where floating things may go: the window's own frame (its corners are round and a shadow is drawn around it). */
+export function frame(): DOMRect {
+  return document.querySelector(".main-window")?.getBoundingClientRect() ?? new DOMRect(0, 0, window.innerWidth, window.innerHeight);
+}
+
 function place(el: HTMLElement) {
   const r = el.getBoundingClientRect();
-  // keep the (at most 300 px wide) bubble inside the window
-  const half = Math.min(155, window.innerWidth / 2);
-  tipState.x = Math.round(Math.min(Math.max(r.left + r.width / 2, half), window.innerWidth - half));
-  tipState.below = r.bottom + 60 < window.innerHeight;
+  tipState.x = r.left + r.width / 2;
+  tipState.below = r.bottom + 60 < frame().bottom;
   tipState.y = Math.round(tipState.below ? r.bottom + 6 : r.top - 6);
 }
 

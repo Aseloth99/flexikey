@@ -45,6 +45,13 @@
     document.documentElement.lang = store.lang;
   });
 
+  /** The window fills the height of the screen (maximised or snapped to a side): square corners, no shadow margin. */
+  let docked = $state(false);
+  function measure() {
+    docked = window.innerHeight >= window.screen.availHeight - 2;
+  }
+  onMount(measure);
+
   const app = $derived(store.app);
   const editorTitle = $derived(
     store.view === "expansion"
@@ -55,7 +62,9 @@
   );
 </script>
 
-<div class="shell">
+<svelte:window onresize={measure} />
+
+<div class={["shell", "main-window", { docked }]}>
   {#if store.view === "main"}
     <TitleBar />
   {:else}
@@ -83,14 +92,24 @@
 <Tooltip />
 
 <style>
+  /* A transparent window: the page draws the rounded corners and the shadow itself (Windows 10 has neither for a
+     frameless window). The margin is where the window is resized, like the invisible border of a normal window. */
+  :global(html),
+  :global(body) {
+    background: transparent !important;
+  }
   .shell {
     position: relative;
-    height: 100vh;
+    margin: var(--win-margin);
+    height: calc(100vh - 2 * var(--win-margin));
     display: flex;
     flex-direction: column;
     overflow: hidden;
     background: var(--bg);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lo) 70%, transparent);
+    border-radius: var(--win-radius);
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--lo) 70%, transparent),
+      var(--win-shadow);
   }
   main {
     flex: 1;

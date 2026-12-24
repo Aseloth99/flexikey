@@ -1289,7 +1289,7 @@ fn install_panic_hook(out: &'static Stdout) {
                     drop(state);
                     use std::io::Write;
                     let name = std::thread::current().name().unwrap_or("unnamed").to_string();
-                    let _ = writeln!(std::io::stderr(), "PulseTray --cli: helper thread '{name}' stopped ({text}); the command goes on without it.");
+                    let _ = writeln!(std::io::stderr(), "FlexiKey --cli: helper thread '{name}' stopped ({text}); the command goes on without it.");
                     loop {
                         std::thread::park();
                     }

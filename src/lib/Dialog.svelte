@@ -45,7 +45,8 @@
 <style>
   .backdrop {
     position: fixed;
-    inset: 0;
+    inset: var(--win-margin); /* the visible window, not its transparent frame */
+    border-radius: var(--win-radius);
     z-index: 50;
     display: grid;
     place-items: center;

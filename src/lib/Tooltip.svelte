@@ -1,9 +1,17 @@
 <script lang="ts">
-  import { tipState } from "./tip.svelte";
+  import { frame, tipState } from "./tip.svelte";
+
+  // centred on its element, but never over the window's edge
+  let width = $state(0);
+  const left = $derived.by(() => {
+    const f = frame();
+    const half = width / 2 + 8;
+    return Math.round(Math.max(f.left + half, Math.min(tipState.x, f.right - half)));
+  });
 </script>
 
 {#if tipState.show && tipState.text}
-  <div class={["tip", { below: tipState.below }]} style:left="{tipState.x}px" style:top="{tipState.y}px" role="tooltip">
+  <div class={["tip", { below: tipState.below }]} style:left="{left}px" style:top="{tipState.y}px" bind:offsetWidth={width} role="tooltip">
     {tipState.text}
   </div>
 {/if}
@@ -12,6 +20,7 @@
   .tip {
     position: fixed;
     z-index: 100;
+    width: max-content;
     max-width: 300px;
     padding: 6px 10px;
     border-radius: 9px;

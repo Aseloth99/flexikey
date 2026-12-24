@@ -100,20 +100,24 @@ pub fn show(app: &AppHandle, toasts: &Toasts, toast: Toast) {
         return;
     }
     let Some(cfg) = app.config().app.windows.iter().find(|w| w.label == TOAST_LABEL).cloned() else { return };
-    let app2 = app.clone();
-    // windows are made on the main thread
-    let _ = app.run_on_main_thread(move || {
-        let Ok(w) = tauri::WebviewWindowBuilder::from_config(&app2, &cfg).and_then(|b| b.build()) else { return };
-        if let Some(mon) = app2.primary_monitor().ok().flatten() {
-            let scale = mon.scale_factor();
-            let wa = mon.work_area();
-            let (w_px, h_px) = ((TOAST_W * scale).round(), (TOAST_H * scale).round());
-            let x = wa.position.x as f64 + wa.size.width as f64 - w_px - TOAST_GAP * scale;
-            let y = wa.position.y as f64 + wa.size.height as f64 - h_px - TOAST_GAP * scale;
-            let _ = w.set_size(PhysicalSize::new(w_px as u32, h_px as u32));
-            let _ = w.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
-        }
-        show_quietly(&w);
+    let (app1, app2) = (app.clone(), app.clone());
+    // Windows are made on the main thread, but never inside one of its events, and this may be called from one (the
+    // main window's closing says "it goes on in the tray"): a web view made there waits for the event loop, which
+    // waits for it, and the app stands still. So another thread asks, and the loop makes it when it is free.
+    std::thread::spawn(move || {
+        let _ = app1.run_on_main_thread(move || {
+            let Ok(w) = tauri::WebviewWindowBuilder::from_config(&app2, &cfg).and_then(|b| b.build()) else { return };
+            if let Some(mon) = app2.primary_monitor().ok().flatten() {
+                let scale = mon.scale_factor();
+                let wa = mon.work_area();
+                let (w_px, h_px) = ((TOAST_W * scale).round(), (TOAST_H * scale).round());
+                let x = wa.position.x as f64 + wa.size.width as f64 - w_px - TOAST_GAP * scale;
+                let y = wa.position.y as f64 + wa.size.height as f64 - h_px - TOAST_GAP * scale;
+                let _ = w.set_size(PhysicalSize::new(w_px as u32, h_px as u32));
+                let _ = w.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+            }
+            show_quietly(&w);
+        });
     });
 }
 
@@ -142,6 +146,14 @@ pub fn hide(app: &AppHandle, toasts: &Toasts) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (It froze the whole app once: the notice made while the main window was closing.)
+    #[test]
+    fn the_window_is_never_made_inside_an_event_of_the_loop() {
+        let src = include_str!("toast.rs");
+        let show = &src[src.find("pub fn show(").expect("show")..];
+        assert!(show.find("thread::spawn").expect("a thread asks") < show.find("run_on_main_thread").expect("the loop makes it"));
+    }
 
     #[test]
     fn the_same_message_is_not_shown_twice_in_a_row() {

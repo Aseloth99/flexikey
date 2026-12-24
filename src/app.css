@@ -75,6 +75,18 @@ textarea,
   -webkit-user-select: text;
 }
 
+/* the main window's frame (routes/+page.svelte): gone while it fills the screen's height */
+:root {
+  --win-margin: 10px;
+  --win-radius: 14px;
+  --win-shadow: 0 1px 9px rgba(0, 0, 0, 0.42);
+}
+:root:has(.main-window.docked) {
+  --win-margin: 0px;
+  --win-radius: 0px;
+  --win-shadow: 0 0 0 transparent;
+}
+
 button {
   font: inherit;
   color: inherit;

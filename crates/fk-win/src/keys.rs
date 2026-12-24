@@ -3,7 +3,7 @@
 //! not consumed.
 
 use fk_core::tracker::KeyKind;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, GetKeyboardLayout, HKL, ToUnicodeEx};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState, GetKeyboardLayout, HKL, ToUnicodeEx};
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 pub const VK_BACK: u16 = 0x08;
@@ -111,6 +111,43 @@ impl Mods {
         true
     }
 
+    /// The modifiers Windows says are down right now (a hook installed while a key is held starts from these).
+    pub fn current(is_down: impl Fn(u16) -> bool) -> Mods {
+        let mut m = Mods {
+            lshift: is_down(VK_LSHIFT),
+            rshift: is_down(VK_RSHIFT),
+            lctrl: is_down(VK_LCONTROL),
+            rctrl: is_down(VK_RCONTROL),
+            lalt: is_down(VK_LMENU),
+            ralt: is_down(VK_RMENU),
+            lwin: is_down(VK_LWIN),
+            rwin: is_down(VK_RWIN),
+            altgr_ctrl: false,
+        };
+        m.altgr_ctrl = m.ralt && m.lctrl;
+        m
+    }
+
+    /// Lets go of the modifiers Windows says are up. The hook never sees a key released on the lock screen (Win+L)
+    /// or the Ctrl+Alt+Del screen: without this the key would count as held until it is pressed again, and every
+    /// word typed after unlocking would look like a shortcut.
+    pub fn released(mut self, is_down: impl Fn(u16) -> bool) -> Mods {
+        for (on, vk) in [
+            (&mut self.lshift, VK_LSHIFT),
+            (&mut self.rshift, VK_RSHIFT),
+            (&mut self.lctrl, VK_LCONTROL),
+            (&mut self.rctrl, VK_RCONTROL),
+            (&mut self.lalt, VK_LMENU),
+            (&mut self.ralt, VK_RMENU),
+            (&mut self.lwin, VK_LWIN),
+            (&mut self.rwin, VK_RWIN),
+        ] {
+            *on = *on && is_down(vk);
+        }
+        self.altgr_ctrl &= self.lctrl;
+        self
+    }
+
     /// Modifier VKs to release before typing (and press again afterwards when still held).
     pub fn held_vks(&self) -> Vec<u16> {
         let mut out = Vec::new();
@@ -130,6 +167,12 @@ impl Mods {
         }
         out
     }
+}
+
+/// Windows says this key is down right now.
+pub fn is_down(vk: u16) -> bool {
+    // SAFETY: plain Win32 query.
+    unsafe { GetAsyncKeyState(vk as i32) < 0 }
 }
 
 pub fn is_modifier(vk: u16) -> bool {

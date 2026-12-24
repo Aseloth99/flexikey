@@ -215,3 +215,17 @@ test("a card cuts its text into plain parts and {{variables}} (drawn as tags)", 
   assert.equal(vars.tokenLabel("tarih+1"), "tarih+1");
   assert.equal(vars.tokenLabel("pano"), "pano");
 });
+
+test("no menu handler reads the menu after closing it (closing empties it: Düzenle did nothing in 2.0.0)", () => {
+  const list = read("src/lib/ItemList.svelte");
+  const handlers = [...list.matchAll(/onclick=\{\(\) => \{(.*?)\}\}/g)].map((m) => m[1]).filter((h) => h.includes("closeMenu()"));
+  assert.ok(handlers.length >= 4, `found ${handlers.length}`);
+  for (const h of handlers) assert.ok(!/\bmenu!/.test(h.slice(h.indexOf("closeMenu()"))), h);
+});
+
+test("the main window is transparent and draws its own round corners", () => {
+  const main = JSON.parse(read("src-tauri/tauri.conf.json")).app.windows.find((w) => w.label === "main");
+  assert.equal(main.transparent, true);
+  assert.equal(main.shadow, false);
+  assert.match(read("src/routes/+page.svelte"), /border-radius: var\(--win-radius\)/);
+});

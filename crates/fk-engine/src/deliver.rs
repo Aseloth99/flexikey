@@ -4,6 +4,7 @@
 //! lifted an unassigned key is tapped for the same reason.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
 
@@ -34,8 +35,15 @@ fn notice(key: &'static str, arg: impl Into<String>) -> Notice {
     Notice { key, arg: arg.into(), error: true }
 }
 
+/// The modifiers the fingers hold (what the hook saw).
 fn held(shared: &Shared) -> Vec<u16> {
     shared.physical_mods().held_vks()
+}
+
+/// The modifiers to lift before typing: those that are really down (one released on the lock screen, where the hook
+/// sees nothing, must not be "pressed again" afterwards and stay down).
+fn to_lift(shared: &Shared) -> Vec<u16> {
+    shared.physical_mods().released(keys::is_down).held_vks()
 }
 
 /// A plan that starts by lifting the held modifiers.
@@ -98,13 +106,15 @@ fn paste(lifted: &[u16], erase: usize, c: &Composed) -> Result<(), InjectError> 
     match written {
         Ok(seq) => {
             std::thread::sleep(Duration::from_millis(150));
-            Plan::new().down(&[VK_LCONTROL]).tap(VK_V, 1).up(&[VK_LCONTROL]).send()?;
+            let sent = Plan::new().down(&[VK_LCONTROL]).tap(VK_V, 1).up(&[VK_LCONTROL]).send();
             // the target reads the clipboard after it got the keys: give it time before the old content goes back
             let wait = (150 + plain.chars().count() as u64 / 10).min(500);
             std::thread::sleep(Duration::from_millis(wait));
+            // (also when the keys were refused: the user's copy never gets lost)
             if let Some(s) = snap {
                 let _ = clipboard::restore(&s, seq);
             }
+            sent?;
         }
         // the clipboard stayed busy: type the text instead
         Err(_) => Plan::new().text(&plain).send()?,
@@ -122,7 +132,7 @@ fn insert(shared: &Shared, ins: Insert) -> Result<Option<Armed>, Notice> {
     let now = Local::now().naive_local();
     let mut clip = || clipboard::get_text().ok().flatten();
     let c = compose(&ins.source, ins.rich, ins.dynamic, ins.form, ins.turkish, &now, &mut clip, &ins.values);
-    let lifted = held(shared);
+    let lifted = to_lift(shared);
     let result = if c.rich || c.paste {
         paste(&lifted, ins.erase, &c)
     } else {
@@ -139,7 +149,7 @@ fn insert(shared: &Shared, ins: Insert) -> Result<Option<Armed>, Notice> {
 }
 
 fn builtin(shared: &Shared, cmd: &'static Command) -> Result<Option<Notice>, Notice> {
-    let lifted = if matches!(cmd.action, Impl::Keys(..) | Impl::Vk(..)) { held(shared) } else { Vec::new() };
+    let lifted = if matches!(cmd.action, Impl::Keys(..) | Impl::Vk(..)) { to_lift(shared) } else { Vec::new() };
     lift(&lifted).send().map_err(blocked)?;
     let result = system_cmds::run_builtin(cmd);
     press_again(shared, &lifted);
@@ -169,7 +179,7 @@ fn run(shared: &Shared, job: Job, report: &dyn Fn(Done)) {
             }
         }
         Job::Erase(n) => {
-            let lifted = held(shared);
+            let lifted = to_lift(shared);
             let r = lift(&lifted).backspaces(n).send();
             press_again(shared, &lifted);
             r.map(|_| None).map_err(blocked)
@@ -178,7 +188,7 @@ fn run(shared: &Shared, job: Job, report: &dyn Fn(Done)) {
             if let Some(t) = target {
                 reach(t)?;
             }
-            let lifted = held(shared);
+            let lifted = to_lift(shared);
             let r = lift(&lifted).backspaces(erase).text(&text).send();
             press_again(shared, &lifted);
             r.map(|_| None).map_err(blocked)
@@ -186,7 +196,7 @@ fn run(shared: &Shared, job: Job, report: &dyn Fn(Done)) {
         Job::Shortcut(keys_text) => {
             // the hotkey's own keys come up first
             std::thread::sleep(Duration::from_millis(60));
-            let lifted = held(shared);
+            let lifted = to_lift(shared);
             let r = lift(&lifted)
                 .send()
                 .and_then(|_| inject::press_shortcut(&keys_text, keys::foreground_layout(), 1));
@@ -219,7 +229,9 @@ pub(crate) fn spawn(shared: Arc<Shared>, report: impl Fn(Done) + Send + 'static)
     let _ = std::thread::Builder::new().name("FlexiKey-input".into()).spawn(move || {
         for job in rx {
             // a panic in one job must not end the thread (the next expansion still works)
+            shared.typing.store(true, Ordering::Relaxed);
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&shared, job, &report)));
+            shared.typing.store(false, Ordering::Relaxed);
             if r.is_err() {
                 report(Done::Notice(notice("internal_error", "")));
             }

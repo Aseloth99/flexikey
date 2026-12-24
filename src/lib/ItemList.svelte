@@ -9,7 +9,7 @@
   import Icon from "./Icon.svelte";
   import ItemCard from "./ItemCard.svelte";
   import Banners from "./Banners.svelte";
-  import { tip } from "./tip.svelte";
+  import { frame, tip } from "./tip.svelte";
   import { tr, trf } from "./tr";
   import { store } from "./store.svelte";
   import { call, errorKey } from "./backend";
@@ -172,9 +172,10 @@
     if (!menuEl) return;
     // keep it inside the window
     const r = menuEl.getBoundingClientRect();
-    const x = Math.min(menu.x, window.innerWidth - r.width - 8);
-    const y = Math.min(menu.y, window.innerHeight - r.height - 8);
-    menu = { ...menu, x: Math.max(8, x), y: Math.max(8, y) };
+    const f = frame();
+    const x = Math.min(menu.x, f.right - r.width - 8);
+    const y = Math.min(menu.y, f.bottom - r.height - 8);
+    menu = { ...menu, x: Math.max(f.left + 8, x), y: Math.max(f.top + 8, y) };
     menuEl.querySelector<HTMLButtonElement>("button")?.focus();
   }
   function closeMenu() {
@@ -336,7 +337,7 @@
   <div class="ctx-backdrop" role="presentation" onmousedown={closeMenu} oncontextmenu={(e) => { e.preventDefault(); closeMenu(); }}></div>
   <div class="ctx" role="menu" bind:this={menuEl} style:left="{menu.x}px" style:top="{menu.y}px">
     {#if !menuItems.many}
-      <button role="menuitem" onclick={() => { closeMenu(); edit(menu!.id); }}><Icon name="edit" size={15} />{tr("menuEdit")}</button>
+      <button role="menuitem" onclick={() => { const id = menu!.id; closeMenu(); edit(id); }}><Icon name="edit" size={15} />{tr("menuEdit")}</button>
     {/if}
     <button role="menuitem" onclick={() => { const m = menu!; closeMenu(); void toggle(m.ids, menuItems!.anyOff); }}>
       <Icon name={menuItems.anyOff ? "play" : "pause"} size={15} />{menuItems.anyOff ? tr("menuEnable") : tr("menuDisable")}

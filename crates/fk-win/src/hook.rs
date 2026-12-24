@@ -3,7 +3,7 @@
 //! shortcut recording and the hotkeys Windows would not register (another program holds them).
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread::JoinHandle;
@@ -14,15 +14,21 @@ use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG,
-    PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN,
-    WM_QUIT, WM_SYSKEYDOWN,
+    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, KillTimer, LLKHF_INJECTED, MSG,
+    PostThreadMessageW, SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_TIMER,
+    WM_XBUTTONDOWN,
 };
 
 use crate::inject::{PROBE_TAG, TAG};
 use crate::keys::{self, Mods, VK_PACKET, VK_PROBE};
 
 static START: OnceLock<Instant> = OnceLock::new();
+
+/// To the hook thread: an undo was armed, watch for mouse clicks until it is over.
+const WM_WATCH_CLICKS: u32 = WM_APP + 1;
+/// How often the hook thread checks whether the undo is over (milliseconds).
+const CLICK_WATCH_TICK_MS: u32 = 250;
 
 /// The longest a shortcut recording may run (the editor asks again for each new recording).
 pub const CAPTURE_LIMIT_MS: u64 = 30_000;
@@ -49,6 +55,8 @@ pub enum HookEvent {
     /// A plain Backspace the hook kept from the program because an expansion's undo was armed there (seconds, as
     /// `KeyPress::time`): the engine takes the expansion back, erasing all of it, or gives the key back.
     TakenBackspace(f64),
+    /// A mouse button went down while an undo was armed: the caret may be somewhere else now.
+    Click,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +88,11 @@ pub struct Shared {
     /// An expansion's undo is armed until this time (milliseconds since start; 0: not armed) in `undo_window`.
     undo_until_ms: AtomicU64,
     undo_window: AtomicIsize,
+    /// The typing thread is at work: it lifted the held modifiers itself, so Windows' key state says nothing about
+    /// the fingers now.
+    pub typing: AtomicBool,
+    /// The hook thread's id (0: no hook).
+    hook_thread: AtomicU32,
 }
 
 impl Shared {
@@ -102,15 +115,31 @@ impl Shared {
             mods: Mutex::new(Mods::default()),
             undo_until_ms: AtomicU64::new(0),
             undo_window: AtomicIsize::new(0),
+            typing: AtomicBool::new(false),
+            hook_thread: AtomicU32::new(0),
         })
     }
 
     /// The next plain Backspace in `window` within `for_ms` undoes the expansion just written there. The hook keeps
     /// that key from the program: had it passed, the program would delete one character on its own, racing the
     /// engine's backspaces (over a remote desktop the order is not guaranteed; one character was left over).
+    /// A click disarms it: the caret may be in another place of the same window, where the backspaces would eat the
+    /// user's own text.
     pub fn arm_undo(&self, window: isize, for_ms: u64) {
         self.undo_window.store(window, Ordering::Relaxed);
         self.undo_until_ms.store((now() * 1000.0) as u64 + for_ms, Ordering::Relaxed);
+        let thread = self.hook_thread.load(Ordering::Relaxed);
+        if thread != 0 {
+            // SAFETY: a message without pointers to our own hook thread.
+            unsafe {
+                let _ = PostThreadMessageW(thread, WM_WATCH_CLICKS, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    fn undo_armed(&self) -> bool {
+        let until = self.undo_until_ms.load(Ordering::Relaxed);
+        until != 0 && (now() * 1000.0) as u64 <= until
     }
 
     pub fn disarm_undo(&self) {
@@ -162,6 +191,16 @@ struct Ctx {
     captured_vk: Option<u16>,
     /// Fallback keys swallowed on key-down: their key-ups are swallowed too.
     suppressed_vk: Option<u16>,
+    /// The key of a fallback hotkey that fired and is still down (its auto-repeat fires nothing).
+    fallback_vk: Option<u16>,
+    /// Is a key down according to Windows (the tests answer themselves).
+    is_down: fn(u16) -> bool,
+}
+
+impl Ctx {
+    fn new(shared: Arc<Shared>, mods: Mods, is_down: fn(u16) -> bool) -> Ctx {
+        Ctx { shared, mods, captured_vk: None, suppressed_vk: None, fallback_vk: None, is_down }
+    }
 }
 
 thread_local! {
@@ -219,7 +258,13 @@ fn handle(ctx: &mut Ctx, info: &KBDLLHOOKSTRUCT, down: bool) -> bool {
         return false; // FlexiKey's own typing
     }
     if vk == VK_PACKET {
-        return false; // Unicode text another program sends
+        // Unicode text another program sends (a remote desktop, dictation, an emoji panel): never a trigger, but the
+        // word being typed and an armed undo no longer match what is in front of the caret
+        if down {
+            shared.disarm_undo();
+            shared.send(HookEvent::Key(KeyPress { kind: KeyKind::Other, time: now(), shortcut: false }));
+        }
+        return false;
     }
     let injected = info.flags.0 & LLKHF_INJECTED.0 != 0;
     if injected && info.flags.0 & 0x20 != 0 && keys::is_modifier(vk) {
@@ -230,6 +275,9 @@ fn handle(ctx: &mut Ctx, info: &KBDLLHOOKSTRUCT, down: bool) -> bool {
         let was_mod = ctx.mods.update(vk, scan, false);
         if was_mod && let Ok(mut m) = shared.mods.lock() {
             *m = ctx.mods;
+        }
+        if ctx.fallback_vk == Some(vk) {
+            ctx.fallback_vk = None;
         }
         if ctx.captured_vk == Some(vk) {
             ctx.captured_vk = None;
@@ -252,6 +300,17 @@ fn handle(ctx: &mut Ctx, info: &KBDLLHOOKSTRUCT, down: bool) -> bool {
         return false;
     }
 
+    // a modifier released where the hook could not see it (the lock screen) is let go now
+    if ctx.mods.any() && !shared.typing.load(Ordering::Relaxed) {
+        let real = ctx.mods.released(ctx.is_down);
+        if real != ctx.mods {
+            ctx.mods = real;
+            if let Ok(mut m) = shared.mods.lock() {
+                *m = real;
+            }
+        }
+    }
+
     if shared.capturing() {
         let layout = keys::foreground_layout();
         if let Some(name) = keys::record_name(vk, scan, layout) {
@@ -270,7 +329,11 @@ fn handle(ctx: &mut Ctx, info: &KBDLLHOOKSTRUCT, down: bool) -> bool {
     if let Ok(list) = shared.fallbacks.try_read()
         && let Some(f) = list.iter().find(|f| f.vk == vk && f.mods == flags)
     {
-        shared.send(HookEvent::Fallback(f.id));
+        // one press fires once, however long it is held
+        if ctx.fallback_vk != Some(vk) {
+            ctx.fallback_vk = Some(vk);
+            shared.send(HookEvent::Fallback(f.id));
+        }
         if f.suppress {
             ctx.suppressed_vk = Some(vk);
             return true;
@@ -329,6 +392,60 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
+/// Installed only while an undo is armed (at most a few seconds after an expansion): a button press ends it.
+unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32
+        && matches!(wparam.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN)
+    {
+        CTX.with(|c| {
+            if let Ok(guard) = c.try_borrow()
+                && let Some(ctx) = guard.as_ref()
+                && ctx.shared.undo_armed()
+            {
+                ctx.shared.disarm_undo();
+                ctx.shared.send(HookEvent::Click);
+            }
+        });
+    }
+    // SAFETY: passing the event on is always valid.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// The mouse hook of an armed undo and its timer, on the hook thread.
+#[derive(Default)]
+struct ClickWatch {
+    hook: Option<HHOOK>,
+    timer: usize,
+}
+
+impl ClickWatch {
+    fn start(&mut self) {
+        // SAFETY: a low-level hook and a thread timer of this thread; both end in `stop`.
+        unsafe {
+            if self.hook.is_none() {
+                let module = GetModuleHandleW(None).ok();
+                self.hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module.map(Into::into), 0).ok();
+            }
+            if self.timer == 0 {
+                self.timer = SetTimer(None, 0, CLICK_WATCH_TICK_MS, None);
+            }
+        }
+    }
+
+    fn stop(&mut self) {
+        // SAFETY: ends what `start` made.
+        unsafe {
+            if let Some(h) = self.hook.take() {
+                let _ = UnhookWindowsHookEx(h);
+            }
+            if self.timer != 0 {
+                let _ = KillTimer(None, self.timer);
+                self.timer = 0;
+            }
+        }
+    }
+}
+
 /// A running hook thread. Dropping it (or `retire`) removes the hook and ends the thread.
 pub struct Hook {
     thread_id: u32,
@@ -345,10 +462,13 @@ impl Hook {
         let join = std::thread::Builder::new()
             .name("FlexiKey-hook".into())
             .spawn(move || {
-                CTX.with(|c| {
-                    *c.borrow_mut() =
-                        Some(Ctx { shared: thread_shared, mods: Mods::default(), captured_vk: None, suppressed_vk: None })
-                });
+                // a hook installed while a key is held (it is renewed every few minutes) knows about it
+                let mods = Mods::current(keys::is_down);
+                if let Ok(mut m) = thread_shared.mods.lock() {
+                    *m = mods;
+                }
+                let shared = thread_shared.clone();
+                CTX.with(|c| *c.borrow_mut() = Some(Ctx::new(thread_shared, mods, keys::is_down)));
                 // SAFETY: standard hook installation; the hook is removed on this thread before it ends.
                 let module = unsafe { GetModuleHandleW(None) }.ok();
                 let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), module.map(Into::into), 0) };
@@ -359,16 +479,34 @@ impl Hook {
                         return;
                     }
                 };
-                let _ = tx.send(Ok(unsafe { GetCurrentThreadId() }));
+                let id = unsafe { GetCurrentThreadId() };
+                shared.hook_thread.store(id, Ordering::Relaxed);
+                let _ = tx.send(Ok(id));
+                let mut clicks = ClickWatch::default();
+                if shared.undo_armed() {
+                    clicks.start();
+                }
                 let mut msg = MSG::default();
                 // SAFETY: a plain message loop for this thread.
                 unsafe {
                     while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                        if msg.hwnd.0.is_null() && msg.message == WM_WATCH_CLICKS {
+                            clicks.start();
+                            continue;
+                        }
+                        if msg.hwnd.0.is_null() && msg.message == WM_TIMER && msg.wParam.0 == clicks.timer {
+                            if !shared.undo_armed() {
+                                clicks.stop();
+                            }
+                            continue;
+                        }
                         let _ = TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }
                     let _ = UnhookWindowsHookEx(hook);
                 }
+                clicks.stop();
+                let _ = shared.hook_thread.compare_exchange(id, 0, Ordering::Relaxed, Ordering::Relaxed);
                 CTX.with(|c| *c.borrow_mut() = None);
             })
             .map_err(|e| e.to_string())?;
@@ -425,6 +563,86 @@ mod tests {
         shared.arm_undo(7, 5000);
         shared.disarm_undo();
         assert!(!shared.take_undo(7, at));
+    }
+
+    fn event(vk: u16) -> KBDLLHOOKSTRUCT {
+        KBDLLHOOKSTRUCT { vkCode: vk as u32, ..Default::default() }
+    }
+
+    fn ctx(is_down: fn(u16) -> bool) -> (Ctx, std::sync::mpsc::Receiver<HookEvent>) {
+        let (tx, rx) = channel();
+        (Ctx::new(Shared::new(tx), Mods::default(), is_down), rx)
+    }
+
+    fn keys_of(rx: &std::sync::mpsc::Receiver<HookEvent>) -> Vec<bool> {
+        rx.try_iter().filter_map(|e| if let HookEvent::Key(k) = e { Some(k.shortcut) } else { None }).collect()
+    }
+
+    /// Win+L: Win goes down, the lock screen takes the key-up. The first key after unlocking is typing again.
+    #[test]
+    fn a_modifier_released_on_the_lock_screen_is_let_go() {
+        let (mut c, rx) = ctx(|_| false);
+        handle(&mut c, &event(keys::VK_LWIN), true);
+        assert!(c.mods.win());
+        handle(&mut c, &event(0x4D), true);
+        assert_eq!(keys_of(&rx), [false], "not a shortcut");
+        assert!(!c.shared.physical_mods().any());
+        // really held: a shortcut
+        let (mut c, rx) = ctx(|_| true);
+        handle(&mut c, &event(keys::VK_LWIN), true);
+        handle(&mut c, &event(0x4D), true);
+        assert_eq!(keys_of(&rx), [true]);
+        // FlexiKey lifted the keys itself while typing: the fingers still hold them
+        let (mut c, rx) = ctx(|_| false);
+        handle(&mut c, &event(keys::VK_LCONTROL), true);
+        c.shared.typing.store(true, Ordering::Relaxed);
+        handle(&mut c, &event(0x4D), true);
+        assert_eq!(keys_of(&rx), [true]);
+        assert!(c.shared.physical_mods().ctrl());
+    }
+
+    /// A hotkey caught by the hook fires once per press; its auto-repeat is still swallowed for a lock key.
+    #[test]
+    fn a_held_fallback_hotkey_fires_once() {
+        let (mut c, rx) = ctx(|_| true);
+        *c.shared.fallbacks.write().unwrap() = vec![Fallback { id: 3, mods: 0, vk: keys::VK_CAPITAL, suppress: true }];
+        for _ in 0..5 {
+            assert!(handle(&mut c, &event(keys::VK_CAPITAL), true), "swallowed");
+        }
+        assert!(handle(&mut c, &event(keys::VK_CAPITAL), false), "and its release");
+        handle(&mut c, &event(keys::VK_CAPITAL), true);
+        let fired = rx.try_iter().filter(|e| matches!(e, HookEvent::Fallback(3))).count();
+        assert_eq!(fired, 2, "two presses");
+    }
+
+    /// A click while an undo is armed ends it (the caret may be elsewhere); other mouse events change nothing.
+    #[test]
+    fn a_click_ends_an_armed_undo() {
+        let (c, rx) = ctx(|_| true);
+        let shared = c.shared.clone();
+        CTX.with(|slot| *slot.borrow_mut() = Some(c));
+        const WM_MOUSEMOVE: u32 = 0x200;
+        // SAFETY: the procedure reads only the message number.
+        let mouse = |m: u32| unsafe { mouse_proc(HC_ACTION as i32, WPARAM(m as usize), LPARAM(0)) };
+        mouse(WM_LBUTTONDOWN);
+        assert_eq!(rx.try_iter().count(), 0, "nothing armed: nothing to say");
+        shared.arm_undo(7, 5000);
+        mouse(WM_MOUSEMOVE);
+        assert!(shared.undo_armed(), "moving the mouse keeps it");
+        mouse(WM_RBUTTONDOWN);
+        assert!(!shared.undo_armed());
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [HookEvent::Click]);
+        CTX.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    /// Text another program inserts ends the word and the undo.
+    #[test]
+    fn a_unicode_packet_forgets_the_word_and_the_undo() {
+        let (mut c, rx) = ctx(|_| true);
+        c.shared.arm_undo(7, 5000);
+        assert!(!handle(&mut c, &event(VK_PACKET), true));
+        assert!(!c.shared.undo_armed());
+        assert!(rx.try_iter().any(|e| matches!(e, HookEvent::Key(k) if k.kind == KeyKind::Other)));
     }
 
     /// A recording can never outlive its limit: a window that died while recording leaves the keyboard working.

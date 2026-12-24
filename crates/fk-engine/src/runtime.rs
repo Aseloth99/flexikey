@@ -305,6 +305,7 @@ fn run(rx: Receiver<Msg>, tx: Sender<Msg>, host: Arc<dyn Host>, status: Arc<Mute
                 }
             }
             Msg::Hook(HookEvent::Capture(c)) => host.event(Event::Capture(c)),
+            Msg::Hook(HookEvent::Click) => core.on_click(),
             Msg::Apply(a) => {
                 let (hotkeys, expansions, opts) = *a;
                 core.apply(hotkeys, expansions, opts);
@@ -369,6 +370,11 @@ fn run(rx: Receiver<Msg>, tx: Sender<Msg>, host: Arc<dyn Host>, status: Arc<Mute
     drop(jobs);
 }
 
+/// The regular refresh waits for a pause in the input, but not for ever.
+fn refresh_due(age: f64, idle: f64) -> bool {
+    age >= REFRESH_EVERY && (idle >= 2.0 || age >= REFRESH_EVERY * 1.5)
+}
+
 /// Seconds between watchdog looks.
 const TICK: Duration = Duration::from_millis(250);
 
@@ -415,7 +421,8 @@ fn spawn_watchdog(shared: Arc<Shared>, tx: Sender<Msg>, stop: Arc<AtomicBool>) {
                 }
                 Step::Nothing => {}
             }
-            if now - last_refresh >= REFRESH_EVERY {
+            // while nobody types, if possible: a key pressed in the moment between the old and the new hook is not seen
+            if refresh_due(now - last_refresh, sample.idle) {
                 last_refresh = now;
                 if tx.send(Msg::Refresh("refresh")).is_err() {
                     break;
@@ -423,4 +430,17 @@ fn spawn_watchdog(shared: Arc<Shared>, tx: Sender<Msg>, stop: Arc<AtomicBool>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_regular_refresh_waits_for_a_pause_but_not_for_ever() {
+        assert!(!refresh_due(REFRESH_EVERY - 1.0, 60.0), "not yet");
+        assert!(refresh_due(REFRESH_EVERY, 2.0));
+        assert!(!refresh_due(REFRESH_EVERY + 1.0, 0.3), "someone is typing");
+        assert!(refresh_due(REFRESH_EVERY * 1.5, 0.0), "long overdue");
+    }
 }

@@ -605,6 +605,12 @@ fn set_app_id() {
     let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(w!("FlexiKey.App")) };
 }
 
+/// A copy with a folder of its own is another app: the single instance must not hand it to the installed one.
+fn identifier() -> String {
+    let own = std::env::var_os("FLEXIKEY_HOME").is_some_and(|h| !h.is_empty());
+    if own { format!("{IDENTIFIER}.test") } else { IDENTIFIER.into() }
+}
+
 pub fn run() {
     if let Some(code) = cli::from_env() {
         std::process::exit(code);
@@ -622,12 +628,13 @@ pub fn run() {
     if minimized && updater::updated_from(&args).is_none() {
         std::thread::sleep(Duration::from_secs(2));
     }
-    if !cfg!(debug_assertions) && updater::startup_guard() {
+    if !cfg!(debug_assertions) && updater::startup_guard(&identifier()) {
         return;
     }
     set_app_id();
-    let context = tauri::generate_context!();
+    let mut context = tauri::generate_context!();
     let dir = fk_win::settings_io::config_dir();
+    context.config_mut().identifier = identifier();
     let _ = std::fs::create_dir_all(&dir);
     install_panic_log(dir.clone());
 

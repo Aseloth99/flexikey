@@ -548,6 +548,13 @@ impl Core {
         out
     }
 
+    /// A mouse button went down while an undo was armed: the caret may be elsewhere, so nothing is taken back and
+    /// the word typed so far is not continued.
+    pub fn on_click(&mut self) {
+        self.undo = None;
+        self.tracker.forget();
+    }
+
     /// The window of the armed undo, if any (the hook takes the next Backspace there).
     pub fn undo_window(&self) -> Option<isize> {
         self.undo.as_ref().map(|u| u.armed.window)
@@ -887,6 +894,21 @@ mod tests {
         // nothing armed at all: the same
         let out = c.on_taken_backspace(20.0, &env());
         assert_eq!(jobs(&out), vec![&Job::Restore { erase: 1, text: String::new(), target: None }]);
+    }
+
+    /// Clicking elsewhere after an expansion: a Backspace there deletes one character, never the expansion's length.
+    #[test]
+    fn a_click_ends_the_undo_and_the_word() {
+        let mut c = core_with(vec![exp("sa", "Saygılarımla")], vec![]);
+        let out = typed(&mut c, &env(), "sa ", 0.0);
+        let Job::Insert(ins) = jobs(&out)[0].clone() else { panic!() };
+        c.delivered(Some(Armed { chars: 12, restore: "sa ".into(), window: 42 }), ins.seq, 0.3);
+        c.on_click();
+        assert_eq!(c.undo_window(), None);
+        assert!(jobs(&c.on_key(&KeyPress { kind: KeyKind::Backspace, time: 1.0, shortcut: false }, &env())).is_empty());
+        typed(&mut c, &env(), "s", 1.2);
+        c.on_click();
+        assert!(jobs(&typed(&mut c, &env(), "a ", 1.4)).is_empty(), "typed in two places: not the trigger");
     }
 
     #[test]
