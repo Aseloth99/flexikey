@@ -91,6 +91,8 @@
     overflow: hidden;
   }
   .toast {
+    /* the tone is for the strip and the icon: `.tone-warn` alone would colour every word */
+    color: var(--text);
     position: relative;
     margin: 10px;
     height: calc(100vh - 20px);
