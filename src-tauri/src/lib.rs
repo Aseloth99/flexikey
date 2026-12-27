@@ -315,14 +315,14 @@ pub fn run() {
                 match cfg.label.as_str() {
                     // the tray's menu (hidden until a right click); without it the tray falls back to the native menu
                     app_shell::tray::MENU_LABEL => app_shell::tray::make_menu_from(app.handle(), &cfg),
-                    popup::POPUP_LABEL => match window::builder(app.handle(), &cfg).and_then(|b| b.build()) {
+                    popup::POPUP_LABEL => match window::make(app.handle(), &cfg) {
                         Ok(w) => popup::setup_window(&w),
                         Err(e) => log_tagged(&dir, "popup", &format!("popup window failed: {e}")),
                     },
                     // the desktop notice is made only when there is something to say
                     toast::TOAST_LABEL => {}
                     _ => {
-                        window::builder(app.handle(), &cfg)?.build()?;
+                        window::make(app.handle(), &cfg)?;
                     }
                 }
             }
