@@ -12,6 +12,8 @@
  *                                                              search_hotkey, pause_hotkey ("" = off), excluded_apps,
  *                                                              dismissed_notice; refused = "invalid_value"
  *   set_autostart({ enabled })                    -> boolean     "Açılışta Başlat" (HKCU Run value)
+ *   reset_settings()                              -> the state, every setting as on the first day; the items, the
+ *                                                              app's two shortcuts, the list of programs and start at login stay
  *   save_hotkey({ original, input })              -> string      the hotkey's id; original null = a new one.
  *                                                              Errors: shortcut_required, shortcut_invalid,
  *                                                              hotkey_exists, action_invalid, url_invalid,

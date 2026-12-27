@@ -38,6 +38,7 @@ export const COMMANDS = [
   "sync_hotkeys",
   "sync_open_folder",
   "reset_usage",
+  "reset_settings",
   "open_data_folder",
   "open_link",
   "reload_settings",

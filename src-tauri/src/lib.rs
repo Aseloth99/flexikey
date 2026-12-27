@@ -247,6 +247,7 @@ pub fn run() {
             commands::take_warnings,
             commands::set_setting,
             commands::set_autostart,
+            commands::reset_settings,
             commands::save_hotkey,
             commands::save_expansion,
             commands::delete_items,
@@ -314,14 +315,14 @@ pub fn run() {
                 match cfg.label.as_str() {
                     // the tray's menu (hidden until a right click); without it the tray falls back to the native menu
                     app_shell::tray::MENU_LABEL => app_shell::tray::make_menu_from(app.handle(), &cfg),
-                    popup::POPUP_LABEL => match tauri::WebviewWindowBuilder::from_config(app.handle(), &cfg).and_then(|b| b.build()) {
+                    popup::POPUP_LABEL => match window::builder(app.handle(), &cfg).and_then(|b| b.build()) {
                         Ok(w) => popup::setup_window(&w),
                         Err(e) => log_tagged(&dir, "popup", &format!("popup window failed: {e}")),
                     },
                     // the desktop notice is made only when there is something to say
                     toast::TOAST_LABEL => {}
                     _ => {
-                        tauri::WebviewWindowBuilder::from_config(app.handle(), &cfg)?.build()?;
+                        window::builder(app.handle(), &cfg)?.build()?;
                     }
                 }
             }

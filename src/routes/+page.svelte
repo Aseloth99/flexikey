@@ -13,8 +13,10 @@
   import { update, type CheckResult } from "#lib/update.svelte.ts";
   import { tr } from "#lib/tr.ts";
   import { applyLook } from "#lib/prefs.ts";
+  import { noBrowserMenu } from "#lib/pagekeys.ts";
 
   onMount(() => {
+    noBrowserMenu();
     // Dev only (vite + mock, for screenshots): open a view / section straight from the URL.
     if (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window)) {
       const q = new URLSearchParams(window.location.search);

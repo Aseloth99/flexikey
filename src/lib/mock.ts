@@ -471,6 +471,13 @@ export function createMock(search: string): Backend {
         sync = { ...sync, hotkeys: args.on === true };
         changed();
         return null;
+      case "reset_settings":
+        Object.assign(settings, {
+          language: "auto", theme: "system", accent: "cyan", design: "neumorphic", sort: "manual", startMinimized: true,
+          showNotifications: true, expandInRemote: false, undoBackspace: true, autoUpdateCheck: true, autoUpdateInstall: true,
+        } satisfies Partial<SettingsView>);
+        changed();
+        return null;
       case "restore_backup":
       case "reset_usage":
       case "reload_settings":

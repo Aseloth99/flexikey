@@ -209,6 +209,20 @@ pub fn set_setting(app: AppHandle, state: S, key: String, value: Value) -> Resul
     Ok(state.view(autostart::is_enabled()))
 }
 
+/// "Varsayılanlara Sıfırla" (what stays: `Settings::reset` in fk-core; start at login is a setting of Windows).
+#[tauri::command(async)]
+pub fn reset_settings(app: AppHandle, state: S) -> Result<Value, String> {
+    state.change(|s| {
+        s.reset();
+        Ok(())
+    })?;
+    if autostart::is_enabled() {
+        let _ = autostart::set_enabled(true, state.with_settings(|s| s.bool_of("start_minimized"))); // part of the Run value
+    }
+    app_shell::tray::update(&app);
+    Ok(state.view(autostart::is_enabled()))
+}
+
 #[tauri::command(async)]
 pub fn set_autostart(state: S, enabled: bool) -> Result<bool, String> {
     let minimized = state.with_settings(|s| s.bool_of("start_minimized"));

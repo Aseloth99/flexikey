@@ -39,6 +39,22 @@ pub fn defaults() -> Map<String, Value> {
     m
 }
 
+/// What "Varsayılanlara Sıfırla" puts back. Nothing the user typed is among them: the items, the keys of Quick Search
+/// and Pause All and the list of programs stay, and so does what the app notes for itself (ids, dates, answers).
+const RESETTABLE: [&str; 11] = [
+    "language",
+    "theme",
+    "accent",
+    "design",
+    "sort",
+    "start_minimized",
+    "show_notifications",
+    "expand_in_remote_windows",
+    "undo_backspace",
+    "auto_update_check",
+    "auto_update_install",
+];
+
 /// Opens and seals secret values (DPAPI on Windows).
 pub trait SecretCodec {
     /// Plain text → sealed token (`dpapi1:…`). None when it cannot be sealed.
@@ -239,6 +255,16 @@ impl Settings {
         self.doc.insert(key.to_string(), value);
     }
 
+    /// "Varsayılanlara Sıfırla" (`RESETTABLE`).
+    pub fn reset(&mut self) {
+        let mut first_day = defaults();
+        for key in RESETTABLE {
+            if let Some(v) = first_day.remove(key) {
+                self.set(key, v);
+            }
+        }
+    }
+
     pub fn language(&self) -> String {
         self.str_of("language")
     }
@@ -398,6 +424,48 @@ mod tests {
     ],
     "unknown_future_key": {"a": [1, 2]}
 }"#;
+
+    #[test]
+    fn a_reset_puts_the_settings_back_and_keeps_everything_the_user_typed() {
+        let mut m = defaults();
+        for (key, v) in [
+            ("language", json!("en")),
+            ("theme", json!("dark")),
+            ("accent", json!("rose")),
+            ("design", json!("glass")),
+            ("sort", json!("usage")),
+            ("start_minimized", json!(false)),
+            ("show_notifications", json!(false)),
+            ("expand_in_remote_windows", json!(true)),
+            ("undo_backspace", json!(false)),
+            ("auto_update_check", json!(false)),
+            ("auto_update_install", json!(false)),
+            ("excluded_apps", json!(["game.exe"])),
+            ("search_hotkey", json!("ctrl+alt+space")),
+            ("pause_hotkey", json!("ctrl+alt+p")),
+            ("declined_update_version", json!("9.9.9")),
+            ("dismissed_notice", json!("n1")),
+            ("something_newer", json!(5)),
+            ("expansions", json!([{ "trigger": ";a", "replacement": "x" }])),
+        ] {
+            m.insert(key.into(), v);
+        }
+        let mut s = Settings::from_map(m, &NoCodec).0;
+        let before = s.clone();
+        assert_eq!(s.expansions.len(), 1);
+        s.reset();
+        let d = defaults();
+        for (key, v) in &s.doc {
+            let was = before.doc.get(key);
+            if RESETTABLE.contains(&key.as_str()) {
+                assert_eq!(Some(v), d.get(key), "{key} is back");
+                assert_ne!(Some(v), was, "{key} was changed in this test");
+            } else {
+                assert_eq!(Some(v), was, "{key} stays");
+            }
+        }
+        assert_eq!((&s.hotkeys, &s.expansions), (&before.hotkeys, &before.expansions));
+    }
 
     #[test]
     fn loads_1x_files_with_legacy_values_and_secrets() {

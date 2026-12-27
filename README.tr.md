@@ -147,7 +147,7 @@ Kapat, yeniden başlat, oturumu kapat ve geri dönüşüm kutusunu boşalt her z
 | Listeler | İki sekme (Metin Genişletme, Klavye Kısayolları); tuşlar tuş kapağı biçiminde, bir kart çalıştığında "basılır". Arama, çoklu seçim, sürükle-bırak sırası ya da En Çok Kullanılan. Silinen bir öğe ardından gelen bildirimden geri getirilebilir. |
 | Tepsi | Pencereyi kapatmak uygulamayı tepside tutar. Simgeye tıklamak pencereyi açar; menüde Göster/Gizle, Ayarlar, Tümünü Duraklat, Hızlı Arama, Yeniden Yükle, Tema ve Çıkış vardır. |
 | Tek kopya | İkinci bir kopya açmak ilkinin penceresini öne getirir. |
-| Açılışta Başlat | `HKCU\...\Run` altında bir değer (Tepside Simge Durumunda Başlat açıksa `--minimized` ile). |
+| Açılışta Başlat | `HKCU\...\Run` altında bir değer (Simge Durumunda Başlat açıksa `--minimized` ile). |
 | Ayarlar | Genel (dil, tasarım, tema, vurgu rengi, başlangıç seçenekleri, bildirimler), Yazma (geri alma, Hızlı Arama ve Tümünü Duraklat kısayolları, genişletme yapılmayan programlar, uzak masaüstü pencereleri, kullanım sayıları), Yedekleme (dışa aktar, içe aktar, otomatik yedekler), Eşitleme (klasör, diğer bilgisayarlar, kısayollar da), Güncellemeler, Hakkında. |
 
 ## Kurulum

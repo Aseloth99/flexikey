@@ -13,6 +13,7 @@
   import type { AppView, PopupRequest, SearchRow } from "#lib/api.ts";
   import { fill, t, type Key, type Lang } from "#lib/i18n.ts";
   import { applyLook, detectSystemLang, resolveAccent, resolveDesign, resolveTheme } from "#lib/prefs.ts";
+  import { noBrowserMenu } from "#lib/pagekeys.ts";
 
   const PAD = 14;
 
@@ -59,6 +60,7 @@
   }
 
   onMount(() => {
+    noBrowserMenu();
     void load();
     void onPopup(() => void load());
     const ro = new ResizeObserver(() => report());

@@ -1,6 +1,6 @@
 /**
  * Number and time formatting for the UI (pure; tested with node --test). The percent sign goes in front in Turkish
- * ("%45") and behind in English ("45%"), as in the family's other apps.
+ * ("%45") and behind in English ("45%"), decimals have a comma in Turkish, as in the family's other apps.
  */
 import { fill, t, type Lang } from "./i18n";
 
@@ -9,18 +9,19 @@ export function pctText(value: number | string, lang: Lang): string {
   return lang === "tr" ? `%${value}` : `${value}%`;
 }
 
-/** "800 B", "512 KB", "10.4 MB" (a point for decimals in both languages, like the rest of the app). */
-export function size(bytes: number, _lang: Lang): string {
+/** "800 B", "512 KB", "10,4 MB" / "10.4 MB". */
+export function size(bytes: number, lang: Lang): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "—";
   if (bytes < 1024) return `${Math.round(bytes)} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   const mb = bytes / (1024 * 1024);
-  return `${mb < 100 ? mb.toFixed(1) : mb.toFixed(0)} MB`;
+  const n = mb.toFixed(mb < 100 ? 1 : 0);
+  return `${lang === "tr" ? n.replace(".", ",") : n} MB`;
 }
 
-/** "2.1 MB/s". */
+/** "2,1 MB/sn" / "2.1 MB/s". */
 export function rate(bytesPerSecond: number, lang: Lang): string {
-  return `${size(bytesPerSecond, lang)}/s`;
+  return `${size(bytesPerSecond, lang)}/${lang === "tr" ? "sn" : "s"}`;
 }
 
 /** "az önce", "5 dk önce", "3 sa önce", "2 gün önce", "11 Ara tarihinde" (a week and more). `unixSec` 0 = never. */
