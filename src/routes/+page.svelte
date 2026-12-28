@@ -3,6 +3,8 @@
   import "../app.css";
   import "../glass.css";
   import TitleBar from "#lib/TitleBar.svelte";
+  import Dialog from "#lib/Dialog.svelte";
+  import Icon from "#lib/Icon.svelte";
   import ItemList from "#lib/ItemList.svelte";
   import ExpansionEditor from "#lib/ExpansionEditor.svelte";
   import HotkeyEditor from "#lib/HotkeyEditor.svelte";
@@ -38,7 +40,7 @@
     void store.init();
     // The update on offer and how it is going; the tray's "Güncelle · vX" opens Settings > Updates.
     void update.start(() => {
-      store.view = "settings";
+      store.go("settings");
       store.section = "update";
     });
   });
@@ -71,7 +73,7 @@
   {#if store.view === "main"}
     <TitleBar />
   {:else}
-    <TitleBar title={editorTitle} onBack={() => (store.view = "main")} />
+    <TitleBar title={editorTitle} onBack={() => store.go("main")} />
   {/if}
   <main>
     {#if !app || !store.settings}
@@ -90,6 +92,16 @@
       <ItemList />
     {/if}
   </main>
+  {#if store.asked}
+    <Dialog title={tr("draftTitle")} icon="edit" onClose={() => (store.asked = null)}>
+      <p>{tr("draftText")}</p>
+      {#snippet actions()}
+        <button class="btn" onclick={() => (store.asked = null)}>{tr("draftStay")}</button>
+        <button class="btn danger" onclick={() => store.leaveDraft(false)}>{tr("draftDrop")}</button>
+        <button class="btn primary" onclick={() => store.leaveDraft(true)}><Icon name="check" size={15} />{tr("save")}</button>
+      {/snippet}
+    </Dialog>
+  {/if}
   <WindowToast />
 </div>
 <Tooltip />

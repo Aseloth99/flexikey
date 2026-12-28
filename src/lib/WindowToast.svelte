@@ -17,7 +17,7 @@
     store.hideToast();
     if (toast.run) toast.run();
     else if (toast.action === "update") {
-      store.view = "settings";
+      store.go("settings");
       store.section = "update";
     } else if (toast.action === "open_folder") void store.run("open_data_folder");
   }

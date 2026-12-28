@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * A new or an existing text expansion: the trigger with its options, and the text (TextEditor). Ctrl+Enter saves
-   * from anywhere; Esc goes back while nothing changed. A live strip on top shows what typing the trigger will do.
+   * from anywhere; Esc goes back; what is not saved is asked about first (store.go). A live strip on top shows what typing the trigger will do.
    */
   import { onMount, tick } from "svelte";
   import Icon from "./Icon.svelte";
@@ -71,6 +71,7 @@
       const saved = await call<string>("save_expansion", { original, input });
       await store.refresh();
       store.say("success", trf(original ? "expansionUpdated" : "expansionAdded", { name: saved }));
+      store.draft = null;
       store.view = "main";
     } catch (e) {
       const key = errorKey(e);
@@ -84,14 +85,18 @@
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
       e.preventDefault();
       void save();
-    } else if (e.key === "Escape" && !dirty) {
-      store.view = "main";
+    } else if (e.key === "Escape") {
+      store.go("main");
     }
   }
   const edited = () => {
     dirty = true;
     error = null;
   };
+  $effect(() => {
+    store.draft = dirty ? save : null;
+    return () => (store.draft = null);
+  });
 </script>
 
 <svelte:window onkeydown={keydown} />

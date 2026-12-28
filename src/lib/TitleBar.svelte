@@ -32,7 +32,7 @@
   /** Hidden on Settings > Updates itself (the card says it all there). */
   const pill = $derived(!(store.view === "settings" && store.section === "update") ? indicator(update.status) : null);
   function openUpdate() {
-    store.view = "settings";
+    store.go("settings");
     store.section = "update";
   }
   async function togglePause() {
@@ -77,7 +77,7 @@
     <Icon name={store.theme === "dark" ? "sun" : "moon"} />
   </button>
   {#if !onBack}
-    <button class="icon-btn" {@attach tip(() => tr("settings"))} aria-label={tr("settings")} onclick={() => (store.view = "settings")}>
+    <button class="icon-btn" {@attach tip(() => tr("settings"))} aria-label={tr("settings")} onclick={() => (store.go("settings"))}>
       <Icon name="gear" />
     </button>
   {/if}

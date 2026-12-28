@@ -57,6 +57,10 @@ class Store {
   systemDark = $state(false);
   systemLang: Lang = detectSystemLang(typeof navigator !== "undefined" ? navigator.language : "");
   view = $state<View>("main");
+  /** Saves what is open in the editor, as long as something there is not saved yet. */
+  draft = $state.raw<(() => Promise<void>) | null>(null);
+  /** The page to go to once the user has said what becomes of it. */
+  asked = $state<View | null>(null);
   section = $state<Section>("general");
   tab = $state<Tab>("expansions");
   /** The list filter (Ctrl+F). */
@@ -91,7 +95,7 @@ class Store {
     await onNotify((t) => this.showToast(t));
     await onFired((f) => this.press(f.id));
     await onOpenSettings(() => {
-      this.view = "settings";
+      this.go("settings");
       this.section = "general";
     });
     try {
@@ -145,6 +149,25 @@ class Store {
       this.say("error", errorKey(e));
       return undefined;
     }
+  }
+
+  /** Another page, by whatever way (the arrow, the mouse's back button, Esc, the tray): never past an unsaved text. */
+  go(view: View): void {
+    if (this.draft && view !== this.view) this.asked = view;
+    else this.view = view;
+  }
+
+  /** The answer. With an error in it the text stays open; the editor says what is wrong. */
+  async leaveDraft(save: boolean): Promise<void> {
+    const [to, draft] = [this.asked, this.draft];
+    this.asked = null;
+    if (!to) return;
+    if (save && draft) {
+      await draft();
+      if (this.draft) return;
+    }
+    this.draft = null;
+    this.view = to;
   }
 
   /** Reread the state (after a command that changed it while the window is visible: the event comes too). */

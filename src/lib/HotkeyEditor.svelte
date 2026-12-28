@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
    * A new or an existing hotkey: the keys (recorded by KeyCapture; conflicts and the AltGr trap are said at once), what
-   * it does (six kinds, as 1.x), and the value of that kind. Ctrl+Enter saves from anywhere; Esc goes back while
-   * nothing changed.
+   * it does (six kinds, as 1.x), and the value of that kind. Ctrl+Enter saves from anywhere; Esc goes back; what is not
+   * saved is asked about first (store.go).
    */
   import { onMount, tick } from "svelte";
   import Icon from "./Icon.svelte";
@@ -119,6 +119,7 @@
       await call<string>("save_hotkey", { original, input });
       await store.refresh();
       store.say("success", trf(original ? "hotkeyUpdated" : "hotkeyAdded", { name: keys.join(" + ") }));
+      store.draft = null;
       store.view = "main";
     } catch (e) {
       const key = errorKey(e);
@@ -132,10 +133,14 @@
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
       e.preventDefault();
       void save();
-    } else if (e.key === "Escape" && !dirty) {
-      store.view = "main";
+    } else if (e.key === "Escape") {
+      store.go("main");
     }
   }
+  $effect(() => {
+    store.draft = dirty ? save : null;
+    return () => (store.draft = null);
+  });
 </script>
 
 <svelte:window onkeydown={keydown} />

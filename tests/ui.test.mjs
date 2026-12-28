@@ -231,3 +231,20 @@ test("the main window is transparent and draws its own round corners", () => {
   assert.equal(main.shadow, false);
   assert.match(read("src/routes/+page.svelte"), /border-radius: var\(--win-radius\)/);
 });
+
+test("nothing leaves an editor past an unsaved text without asking", () => {
+  const files = ["src/routes/+page.svelte", "src/lib/TitleBar.svelte", "src/lib/WindowToast.svelte", "src/lib/ExpansionEditor.svelte", "src/lib/HotkeyEditor.svelte", "src/lib/store.svelte.ts"];
+  // straight to a page: only from a page without an editor, after saving, and by the editor's own "Cancel"
+  const straight = files.flatMap((f) => [...read(f).matchAll(/^.*(?:store|this)\.view = .*$/gm)].map((m) => `${f.split("/").pop()}: ${m[0].trim()}`));
+  assert.deepEqual(straight.map((l) => l.replace(/<button.*onclick=\{\(\) => \((.*?)\)\}.*/, "Cancel: $1")), [
+    '+page.svelte: if (view === "settings") store.view = "settings";',
+    'ExpansionEditor.svelte: store.view = "main";',
+    'ExpansionEditor.svelte: Cancel: store.view = "main"',
+    'HotkeyEditor.svelte: store.view = "main";',
+    'HotkeyEditor.svelte: Cancel: store.view = "main"',
+    "store.svelte.ts: else this.view = view;",
+    "store.svelte.ts: this.view = to;",
+    "store.svelte.ts: this.view = kind;",
+  ]);
+  for (const e of ["ExpansionEditor", "HotkeyEditor"]) assert.match(read(`src/lib/${e}.svelte`), /store\.draft = dirty \? save : null/);
+});
