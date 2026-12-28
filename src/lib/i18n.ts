@@ -82,6 +82,7 @@ const en = {
   ago_now: "just now",
   ago_min: "{n} min ago",
   ago_hour: "{n} h ago",
+  ago_yesterday: "yesterday",
   ago_day: "{n} days ago",
   ago_date: "on {d}",
 
@@ -472,6 +473,7 @@ const tr: Record<Key, string> = {
   ago_now: "az önce",
   ago_min: "{n} dk önce",
   ago_hour: "{n} sa önce",
+  ago_yesterday: "dün",
   ago_day: "{n} gün önce",
   ago_date: "{d} tarihinde",
 

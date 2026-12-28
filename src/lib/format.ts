@@ -24,13 +24,14 @@ export function rate(bytesPerSecond: number, lang: Lang): string {
   return `${size(bytesPerSecond, lang)}/${lang === "tr" ? "sn" : "s"}`;
 }
 
-/** "az önce", "5 dk önce", "3 sa önce", "2 gün önce", "11 Ara tarihinde" (a week and more). `unixSec` 0 = never. */
+/** "az önce", "5 dk önce", "3 sa önce", "dün", "2 gün önce", "11 Ara tarihinde" (a week and more). `unixSec` 0 = never. */
 export function ago(unixSec: number, nowMs: number, lang: Lang): string {
   if (!unixSec) return "";
   const s = Math.max(0, Math.floor(nowMs / 1000) - unixSec);
   if (s < 60) return t(lang, "ago_now");
   if (s < 3600) return fill(t(lang, "ago_min"), { n: Math.floor(s / 60) });
   if (s < 86400) return fill(t(lang, "ago_hour"), { n: Math.floor(s / 3600) });
+  if (s < 2 * 86400) return t(lang, "ago_yesterday");
   if (s < 7 * 86400) return fill(t(lang, "ago_day"), { n: Math.floor(s / 86400) });
   const d = new Intl.DateTimeFormat(lang === "tr" ? "tr-TR" : "en-GB", { day: "numeric", month: "short" }).format(new Date(unixSec * 1000));
   return fill(t(lang, "ago_date"), { d });

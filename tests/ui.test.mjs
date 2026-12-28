@@ -134,6 +134,8 @@ test("times: 'az önce', minutes, hours, days; backups in the local form of each
   assert.equal(fmt.ago(s - 20, now, "tr"), t("tr", "ago_now"));
   assert.equal(fmt.ago(s - 5 * 60, now, "tr"), fill(t("tr", "ago_min"), { n: 5 }));
   assert.equal(fmt.ago(s - 3 * 3600, now, "en"), fill(t("en", "ago_hour"), { n: 3 }));
+  assert.equal(fmt.ago(s - 30 * 3600, now, "en"), "yesterday", "never '1 days ago'");
+  assert.equal(fmt.ago(s - 30 * 3600, now, "tr"), "dün");
   assert.equal(fmt.ago(s - 2 * 86400, now, "en"), fill(t("en", "ago_day"), { n: 2 }));
   assert.equal(fmt.backupTime("2026-12-21T14:05:00", "tr"), "21 Ara 2026 14:05");
   assert.equal(fmt.backupTime("2026-12-21T14:05:00", "en"), "21 Dec 2026 14:05");
