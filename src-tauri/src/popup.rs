@@ -152,6 +152,7 @@ pub fn request(app: &AppHandle, r: Request) {
 
 /// Places the popup (centred on the monitor under the pointer, a third of the way down) and shows it with the focus.
 fn show(app: &AppHandle) {
+    app_shell::quick::for_a_moment(app);
     let (Some(w), Some(state)) = (app.get_webview_window(POPUP_LABEL), app.try_state::<Arc<AppState>>()) else { return };
     let Some(current) = state.popups.current() else { return };
     if let Some(e) = state.engine.get() {

@@ -36,6 +36,7 @@ impl Hotkeys {
         let join = std::thread::Builder::new()
             .name("FlexiKey-hotkeys".into())
             .spawn(move || {
+                crate::go_ahead();
                 let mut msg = MSG::default();
                 // SAFETY: creates this thread's message queue before anyone posts to it.
                 unsafe {

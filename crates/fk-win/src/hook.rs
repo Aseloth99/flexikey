@@ -462,6 +462,7 @@ impl Hook {
         let join = std::thread::Builder::new()
             .name("FlexiKey-hook".into())
             .spawn(move || {
+                crate::first_of_all();
                 // a hook installed while a key is held (it is renewed every few minutes) knows about it
                 let mods = Mods::current(keys::is_down);
                 if let Ok(mut m) = thread_shared.mods.lock() {

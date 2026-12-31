@@ -227,6 +227,7 @@ fn run(shared: &Shared, job: Job, report: &dyn Fn(Done)) {
 pub(crate) fn spawn(shared: Arc<Shared>, report: impl Fn(Done) + Send + 'static) -> Sender<Job> {
     let (tx, rx) = channel::<Job>();
     let _ = std::thread::Builder::new().name("FlexiKey-input".into()).spawn(move || {
+        fk_win::go_ahead();
         for job in rx {
             // a panic in one job must not end the thread (the next expansion still works)
             shared.typing.store(true, Ordering::Relaxed);

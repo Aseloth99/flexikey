@@ -68,7 +68,10 @@ impl Engine {
         let (tx2, st2) = (tx.clone(), status.clone());
         let thread = std::thread::Builder::new()
             .name("FlexiKey-engine".into())
-            .spawn(move || run(rx, tx2, host, st2))
+            .spawn(move || {
+                fk_win::go_ahead();
+                run(rx, tx2, host, st2)
+            })
             .ok();
         Engine { tx, status, thread: Mutex::new(thread) }
     }
