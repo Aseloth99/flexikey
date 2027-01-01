@@ -51,6 +51,22 @@ pub fn expand_env(text: &str) -> String {
     }
 }
 
+/// Windows' own program of this name by its whole path. A bare "shutdown.exe" is looked for beside FlexiKey first, and one
+/// that lies in Downloads would be started in its place. What Windows does not have (a browser) stays as it is.
+fn windows_own(program: &str) -> String {
+    use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+    let mut buf = [0u16; 260];
+    // SAFETY: the call writes at most the buffer's length.
+    let n = unsafe { GetSystemWindowsDirectoryW(Some(&mut buf)) } as usize;
+    let bare = !program.contains(['\\', '/', ':']);
+    if !bare || n == 0 || n >= buf.len() {
+        return program.to_string();
+    }
+    let windows = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..n]));
+    let places = [windows.join("System32"), windows.join(r"System32\WindowsPowerShell\v1.0"), windows];
+    places.iter().map(|d| d.join(program)).find(|p| p.is_file()).map_or_else(|| program.to_string(), |p| p.to_string_lossy().into_owned())
+}
+
 /// ShellExecute "open": programs, documents, folders, shell: URIs, websites; never shows an error box of its own.
 /// Err(code) is the Win32 error.
 fn shell_open(target: &str, params: &str) -> Result<(), u32> {
@@ -99,7 +115,7 @@ fn create_process(command_line: &str) -> windows::core::Result<()> {
 
 fn spawn(program: &str, args: &[&str]) -> Result<(), RunError> {
     use std::os::windows::process::CommandExt;
-    std::process::Command::new(program)
+    std::process::Command::new(windows_own(program))
         .args(args)
         .creation_flags(CREATE_NO_WINDOW.0)
         .spawn()
@@ -172,7 +188,7 @@ fn enable_shutdown_privilege() {
 pub fn run_builtin(cmd: &Command) -> Result<(), RunError> {
     match cmd.action {
         Impl::Run(program, args) => spawn(program, args),
-        Impl::Open(target, params) => shell_open(target, params).map_err(|code| {
+        Impl::Open(target, params) => shell_open(&windows_own(target), params).map_err(|code| {
             if code == 2 || code == 3 { RunError::NotFound } else { RunError::Failed(format!("ShellExecute error {code}")) }
         }),
         Impl::Keys(shortcut, times) => {
@@ -223,6 +239,21 @@ mod tests {
         let windir = std::env::var("WINDIR").unwrap();
         assert_eq!(expand_env("%WINDIR%\\notepad.exe"), format!("{windir}\\notepad.exe"));
         assert_eq!(expand_env("plain"), "plain");
+    }
+
+    #[test]
+    fn windows_programs_are_started_by_their_whole_path() {
+        let windir = std::env::var("WINDIR").unwrap().to_lowercase();
+        let own = |p: &str| windows_own(p).to_lowercase();
+        assert_eq!(own("shutdown.exe"), format!("{windir}\\system32\\shutdown.exe"));
+        assert_eq!(own("cmd.exe"), format!("{windir}\\system32\\cmd.exe"));
+        assert_eq!(own("devmgmt.msc"), format!("{windir}\\system32\\devmgmt.msc"));
+        assert_eq!(own("explorer.exe"), format!("{windir}\\explorer.exe"));
+        assert_eq!(own("powershell.exe"), format!("{windir}\\system32\\windowspowershell\\v1.0\\powershell.exe"));
+        // a browser, an address and a path stay what they are
+        for same in ["chrome.exe", "ms-settings:", "shell:downloads", r"C:\x\cmd.exe"] {
+            assert_eq!(windows_own(same), same);
+        }
     }
 
     #[test]
